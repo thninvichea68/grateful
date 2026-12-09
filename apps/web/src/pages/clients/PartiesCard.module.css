@@ -1,0 +1,264 @@
+/* Client Details: Suppliers and Consignees in one tabbed card, one compact row each. */
+
+/* Tabs, as the credit-note review tabs (CreditNotesReview.module.css). */
+.tabs {
+  display: flex;
+  gap: 24px;
+  margin: -4px 0 0;
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 2px 12px;
+  border: none;
+  background: none;
+  font-family: var(--font-main);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tab:hover {
+  color: var(--text-primary);
+}
+.tab[aria-selected='true'] {
+  color: var(--text-primary);
+}
+.tab[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent-primary);
+}
+.tab:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+.tabIcon {
+  display: inline-flex;
+}
+.tabIcon svg {
+  width: 15px;
+  height: 15px;
+}
+.count {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+/* How many of this tab's parties have no address. */
+.tabWarn {
+  min-width: 18px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--status-exception-bg, var(--bg-subtle));
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--status-exception-fg);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 0 12px;
+}
+.sub {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+}
+.tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.search {
+  width: 240px;
+  max-width: 100%;
+}
+/* "Missing address" toggle. */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-surface);
+  font-family: var(--font-main);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+.chip[aria-pressed='true'] {
+  border-color: var(--status-exception-fg);
+  color: var(--status-exception-fg);
+}
+.chipCount {
+  font-variant-numeric: tabular-nums;
+}
+
+/* One row per party: name | address | edit · delete. */
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.row {
+  display: flex;
+  align-items: center;
+  border-top: 1px solid var(--border-subtle);
+  transition: background 0.15s;
+}
+.row:first-child {
+  border-top: 0;
+}
+.row:hover {
+  background: var(--bg-subtle);
+}
+.item {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(180px, 32%) minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  padding: 11px 14px;
+  border: 0;
+  background: none;
+  font-family: var(--font-main);
+  text-align: left;
+  cursor: pointer;
+}
+.item:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+}
+.item:disabled {
+  cursor: default;
+}
+.name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.address {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.noAddress {
+  justify-self: start;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--status-exception-bg, var(--bg-subtle));
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--status-exception-fg);
+}
+.actions {
+  display: flex;
+  gap: 4px;
+  padding-right: 10px;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.row:hover .actions,
+.actions:focus-within {
+  opacity: 1;
+}
+/* Touch screens have no hover: keep the actions visible. */
+@media (hover: none) {
+  .actions {
+    opacity: 1;
+  }
+}
+.iconBtn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.iconBtn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+.delete:hover {
+  color: var(--status-exception-fg);
+}
+.iconBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Narrow screens: address under the name. */
+@media (max-width: 640px) {
+  .item {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+}
+
+.more {
+  display: block;
+  margin: 12px auto 0;
+  padding: 6px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-surface);
+  font-family: var(--font-main);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.more:hover {
+  color: var(--text-primary);
+}
+.empty {
+  padding: 18px 0 6px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  font-weight: 600;
+}

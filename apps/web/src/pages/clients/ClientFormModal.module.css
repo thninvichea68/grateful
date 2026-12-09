@@ -1,0 +1,120 @@
+/* Add / edit client: side-by-side columns like Settings → Company, each under an icon title. */
+.columns {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 32px;
+  padding: 6px 0 24px;
+}
+/* The third column holds two sections (contact, CDC licence) one under the other. */
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  min-width: 0;
+}
+.section {
+  min-width: 0;
+}
+/* Section title with an accent underline over a full-width hairline. */
+.sectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+/* The section's description sits in the "?" at the right of its title. */
+.sectionHead > span {
+  margin-bottom: 10px;
+}
+.sectionHead h4 {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 -1px;
+  padding-bottom: 10px;
+  border-bottom: 2px solid var(--accent-primary);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
+/* Outlined chip, like Settings → Company: no fill, text-coloured glyph. */
+.sectionIcon {
+  width: 30px !important;
+  height: 30px !important;
+  background: none !important;
+  color: var(--text-primary) !important;
+  border: 1px solid var(--border-strong);
+}
+
+/* Two sub-columns: short fields pair up, the rest take the full width. */
+.fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-content: start;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.field[data-span='2'] {
+  grid-column: 1 / -1;
+}
+
+/* Fixed line boxes, so every label and box in a row lines up (Khmer glyphs included). */
+.field > label {
+  display: flex;
+  align-items: center;
+  height: 20px;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-primary);
+}
+.field :global(.form-field-box),
+.field :global(.form-select-box) {
+  width: 100%;
+  box-sizing: border-box;
+  height: 44px;
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+}
+.field :global(.form-field-box) {
+  padding: 0 14px;
+}
+.field .textarea {
+  display: block;
+  height: 96px;
+  min-height: 96px;
+  padding: 12px 14px;
+  font-family: var(--font-main);
+  line-height: 22px;
+  resize: vertical;
+}
+.khmer {
+  font-family: 'GS Khmer', var(--font-main) !important;
+}
+
+.foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* Narrow windows: the columns stack, one under the other. */
+@media (max-width: 1100px) {
+  .columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

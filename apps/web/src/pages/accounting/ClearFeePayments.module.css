@@ -1,0 +1,142 @@
+/* In the pager row, between the count and the buttons: one summary line (click to open the
+   month's payments to the broker, which float above it over the rows). */
+.panel {
+  position: relative;
+  flex: 1 1 420px;
+  min-width: 0;
+}
+.bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  width: 100%;
+  min-height: 36px;
+  padding: 5px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  font-family: var(--font-main);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+}
+.bar:hover .title {
+  color: var(--accent-primary);
+}
+.chevron {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  transition: transform 0.15s ease;
+}
+.bar[aria-expanded='true'] .chevron {
+  transform: rotate(90deg);
+}
+.title {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.figures {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  margin-left: auto;
+}
+.figures b {
+  color: var(--text-primary);
+}
+/* The month's balance as coloured text (no background), like the status values. */
+.balance {
+  font-weight: 600;
+}
+.balance[data-tone='due'] {
+  color: var(--status-pending-fg);
+}
+.balance[data-tone='over'] {
+  color: var(--accent-blue);
+}
+.balance[data-tone='done'] {
+  color: var(--status-completed-fg);
+}
+
+.bar[aria-expanded='true'] {
+  border-color: var(--accent-primary);
+}
+
+/* Open: the payments pop up above the bar, over the rows (above the sticky Total row). */
+.body {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 30;
+  max-height: min(340px, 60vh);
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  box-shadow:
+    var(--shadow-card),
+    0 12px 32px rgb(0 0 0 / 0.18);
+}
+.empty {
+  color: var(--text-tertiary);
+}
+.remarkText {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.amount {
+  width: 120px;
+  text-align: right;
+}
+.remark {
+  width: 100%;
+  min-width: 200px;
+}
+.addRow td,
+.editing td {
+  background: var(--bg-subtle);
+}
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+}
+.actions :global(.btn-create-submit),
+.actions :global(.btn-cancel-shipment) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  white-space: nowrap;
+}
+.actions svg {
+  width: 14px;
+  height: 14px;
+}
+.icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.icon:hover {
+  color: var(--accent-primary);
+  border-color: var(--accent-primary);
+}
+.danger:hover {
+  color: var(--status-exception-fg);
+  border-color: var(--status-exception-fg);
+  background: var(--status-exception-bg);
+}

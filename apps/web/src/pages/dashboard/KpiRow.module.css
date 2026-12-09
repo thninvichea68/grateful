@@ -1,0 +1,170 @@
+/* Overview KPI cards: tinted icon chip + label, big value with a change pill, and a mini
+   chart (bars, sparkline or ring) in the card's own colour. */
+.row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.card {
+  --tone: var(--accent-primary);
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 150px;
+  padding: 18px 20px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface);
+}
+.card[data-tone='cyan'] {
+  --tone: #06b6d4;
+}
+.card[data-tone='sky'] {
+  --tone: #22d3ee;
+}
+.card[data-tone='blue'] {
+  --tone: #60a5fa;
+}
+.card[data-tone='emerald'] {
+  --tone: #10b981;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.chip {
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  /* No fill, grey border, text-coloured glyph (black in light), as on the Clients tab. */
+  color: var(--text-primary);
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+.label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.1px;
+  color: var(--text-secondary);
+}
+.open {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border-subtle);
+  border-radius: 50%;
+  background: var(--bg-surface-elevated);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease,
+    border-color 0.15s ease;
+}
+.open:hover {
+  background: var(--tone);
+  border-color: var(--tone);
+  color: #fff;
+}
+
+.body {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+.figures {
+  flex-shrink: 0;
+}
+.value {
+  font-size: 34px;
+  font-weight: 600;
+  letter-spacing: -1.2px;
+  line-height: 1;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+/* Customs Cleared: the shipments still waiting, as a link to them on Shipping Plans. */
+.pending {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--status-pending-fg) 30%, transparent);
+  border-radius: 999px;
+  background: var(--status-pending-bg);
+  color: var(--status-pending-fg);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pending b {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.pending svg:last-child {
+  margin-left: -2px;
+  opacity: 0.7;
+  transition: transform 0.15s ease;
+}
+.pending:hover svg:last-child {
+  transform: translateX(2px);
+}
+.pending:focus-visible {
+  outline: 2px solid var(--status-pending-fg);
+  outline-offset: 2px;
+}
+.allClear {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--status-completed-fg);
+}
+
+.skeleton {
+  animation: pulse 1.2s ease-in-out infinite;
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+/* Sized by the Overview's own width (see #view-overview), so the sidebar state counts. */
+@container overview (max-width: 1100px) {
+  .row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container overview (max-width: 540px) {
+  .row {
+    grid-template-columns: 1fr;
+  }
+}

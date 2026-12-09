@@ -1,0 +1,428 @@
+/* Tax invoice, disbursement and debit note — the accounting engine's layouts
+   (accounting-engine.html: #paper-tax, #paper-dis, #paper-dn), black on white. */
+
+.sheetInvoice,
+.sheetDn {
+  --km-title: 'Khmer OS Muol Light', 'Khmer OS Muol', 'GS Moul', serif;
+  --km-body: 'Khmer OS Siemreap', 'GS Siemreap', 'GS Khmer', Arial, sans-serif;
+  --en: 'Helvetica', Arial, sans-serif;
+  padding: 10mm 8mm !important;
+  color: #000;
+}
+/* Credit note and record summary: 5mm sides (about what a printer can reach), so the
+   tables run nearly edge to edge. */
+.sheetNarrow {
+  padding-left: 5mm !important;
+  padding-right: 5mm !important;
+}
+.sheetInvoice {
+  display: flex;
+  flex-direction: column;
+  font-family: var(--km-body);
+  font-size: 8.5pt;
+  line-height: normal;
+}
+.sheetDn {
+  /* Helvetica, black on white; a full-height column so the footer sits at the page foot. */
+  display: flex;
+  flex-direction: column;
+  font-family: 'Helvetica', Arial, sans-serif;
+  font-size: 9pt;
+  line-height: normal;
+}
+
+/* ---------- Masthead ---------- */
+.masthead {
+  /* Its own fonts, so it looks the same on any sheet (the account statement too). */
+  --km-title: 'Khmer OS Muol Light', 'Khmer OS Muol', 'GS Moul', serif;
+  --km-body: 'Khmer OS Siemreap', 'GS Siemreap', 'GS Khmer', Arial, sans-serif;
+  --en: 'Helvetica', Arial, sans-serif;
+  position: relative;
+  text-align: center;
+  margin-bottom: 6px;
+  padding-top: 2px;
+  font-family: var(--km-body);
+  font-size: 8.5pt;
+  line-height: normal;
+  color: #000;
+}
+.logo {
+  position: absolute;
+  left: 10px;
+  top: 0;
+  width: 120px;
+  height: 120px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.logo img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+.companyKm {
+  font-family: 'Khmer OS Muol', 'Khmer OS Muol Light', 'GS Moul', serif;
+  font-size: 13.5pt;
+  font-weight: 500;
+  margin-bottom: 3px;
+  letter-spacing: 0.2px;
+}
+.companyEn {
+  font-family: var(--en);
+  font-size: 11.5pt;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  margin-bottom: 3px;
+}
+.vattin {
+  font-size: 9.5pt;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+.address {
+  font-size: 8pt;
+  line-height: 1.4;
+  color: #111;
+}
+
+/* The official receipt's letterhead: logo, then the English name and VATTIN level with it. */
+.mastheadCompact {
+  min-height: 96px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding-top: 0;
+  font-family: var(--en);
+}
+.mastheadCompact .logo {
+  width: 96px;
+  height: 96px;
+}
+.mastheadCompact .companyEn {
+  font-size: 13pt;
+  margin-bottom: 4px;
+}
+.mastheadCompact .vattin {
+  font-weight: 400;
+  margin-bottom: 0;
+}
+
+/* ---------- Title ---------- */
+.titleBlock {
+  text-align: center;
+  margin: 14px 0;
+  border-top: 3px solid #000;
+}
+.titleKm {
+  font-family: 'Khmer OS Muol', 'Khmer OS Muol Light', 'GS Moul', serif;
+  font-size: 14pt;
+  font-weight: 500;
+  margin: 5px 0 1px;
+}
+.titleEn {
+  font-family: var(--en);
+  font-size: 13pt;
+  font-weight: 700;
+}
+
+/* ---------- Customer & shipment ---------- */
+.meta {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  gap: 20px;
+  font-size: 8.2pt;
+  line-height: 1.55;
+  margin-bottom: 10px;
+}
+/* Each side keeps to its column: a one-line customer name shrinks, never pushes the right
+   side (Invoice No, date…) off the sheet. */
+.meta > * {
+  min-width: 0;
+}
+/* The right side stays at the right edge, its lines left-aligned under each other. */
+.metaRight {
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-self: end;
+  max-width: 100%;
+}
+/* One header line that never wraps: InvoicePrint's FitLine lowers --fit until it fits. */
+.fitLine {
+  white-space: nowrap;
+  /* Not clipped: the Muol marks above a Khmer name rise past the line box. */
+}
+.lblMuol {
+  font-family: var(--km-title);
+  font-size: calc(10pt * var(--fit, 1));
+  font-weight: 500;
+}
+.custLbl {
+  font-weight: 600;
+  font-size: calc(10pt * var(--fit, 1));
+}
+.custKm {
+  font-family: var(--km-title);
+  font-size: calc(10pt * var(--fit, 1));
+  font-weight: 500;
+  margin-left: 4px;
+}
+.custEn {
+  font-family: var(--en);
+  font-size: 10pt;
+  font-weight: 700;
+  margin: 1px 0 3px;
+}
+/* Invoice / DIS number and date: labels in one column, values lined up after them. */
+.noDate {
+  display: grid;
+  grid-template-columns: auto auto;
+  column-gap: 0.3em;
+  justify-content: start;
+}
+.metaLbl {
+  font-weight: 500;
+  font-size: calc(10pt * var(--fit, 1));
+}
+.metaVal {
+  font-weight: 500;
+  font-size: calc(10pt * var(--fit, 1));
+  word-break: break-word;
+}
+.ship {
+  margin-top: 4px;
+  font-size: 9pt;
+}
+/* One blank line between the invoice no/date and the shipment details below them. */
+.shipGap {
+  margin-top: calc(4px + 1.55em);
+}
+
+/* ---------- November 2026 layout (documents dated from LAYOUT_2_FROM) ---------- */
+/* Even margins all round. */
+.sheet2 {
+  padding: 12mm 12mm 10mm !important;
+}
+/* The header: one grid, left label | left value | right label | right value, so each line
+   on the right sits on the same row as its partner on the left. */
+.hdr {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content max-content;
+  column-gap: 8px;
+  row-gap: 3px;
+  align-items: baseline;
+  margin-bottom: 10px;
+  font-size: 9pt;
+  line-height: 1.5;
+}
+.hdrCustomer {
+  grid-column: 1 / 3;
+  align-self: start;
+  min-width: 0;
+  line-height: 1.55;
+  margin-bottom: 2px;
+}
+/* A label: "SHIPPER :". */
+.hk {
+  white-space: nowrap;
+}
+.hk::after {
+  content: ' :';
+}
+/* The right side's labels, with room between the two sides. */
+.hkRight {
+  grid-column: 3;
+  padding-left: 28px;
+}
+.hv {
+  min-width: 0;
+  word-break: break-word;
+}
+.hv b {
+  font-weight: 700;
+}
+/* A whole line on the left (the VATTIN), in place of a label and value. */
+.hLine {
+  grid-column: 1 / 3;
+  min-width: 0;
+}
+
+/* ---------- Lines and totals (same fixed columns) ---------- */
+.lines,
+.totals {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.lines {
+  font-size: 8pt;
+  margin-top: 6px;
+  border-top: 2px solid #000;
+}
+.lines th {
+  color: #000;
+  font-weight: 700;
+  /* Same right padding as the cells, so headings end where their figures end. */
+  padding: 6px 8px 6px 2px;
+  white-space: nowrap;
+  text-align: center;
+  vertical-align: middle;
+  line-height: 1.3;
+  border-bottom: 2px solid #000;
+}
+.lines td {
+  padding: 10px 8px;
+  vertical-align: middle;
+  line-height: 1.3;
+}
+.totals {
+  font-size: 8.2pt;
+  margin-top: 2px;
+  border-top: 3px double #000;
+  border-bottom: 3px double #000;
+}
+.totals td {
+  padding: 4px 8px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.c {
+  text-align: center;
+}
+.r,
+.lines th.r {
+  text-align: right;
+}
+/* A two-line heading (Khmer over English): its block sits right, the lines centred on each other. */
+.thStack {
+  display: inline-block;
+  text-align: center;
+}
+.label {
+  text-align: right;
+  padding-right: 14px !important;
+}
+.strong {
+  font-weight: 700 !important;
+}
+
+.note {
+  font-size: 7.8pt;
+  line-height: 1.45;
+  margin-top: 16px;
+}
+
+/* ---------- Signatures (pushed to the foot of the page) ---------- */
+.signs {
+  margin-top: auto;
+  padding-top: 55px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  font-size: 8.5pt;
+  font-weight: 700;
+}
+.signCol {
+  width: 240px;
+  text-align: center;
+}
+.signRule {
+  width: 100%;
+  border-bottom: 2px solid #000;
+  margin-bottom: 8px;
+}
+.signLeft {
+  width: 300px;
+  margin: 6px 0 4px;
+  font-size: 10pt;
+  font-weight: normal;
+  line-height: 1.3;
+  text-align: left;
+}
+.signRight {
+  width: 240px;
+  margin-top: 6px;
+  font-size: 10pt;
+  font-weight: normal;
+  line-height: 1.3;
+  text-align: right;
+}
+.legend {
+  width: 300px;
+  margin-top: 6px;
+  font-size: 7.5pt;
+  font-weight: normal;
+  line-height: 1.3;
+  color: #444;
+  text-align: left;
+}
+
+/* ---------- Debit note ---------- */
+.dnHeadline {
+  text-align: center;
+  font-size: 14pt;
+  font-weight: 700;
+  text-transform: uppercase;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  /* Breathing space between the title and the customer / DN details below it. */
+  margin-bottom: 47px;
+}
+/* One blank line between the DN details and the charges table; never squeezed by the page column. */
+.dnMeta {
+  margin-bottom: calc(10px + 1.55em);
+  flex-shrink: 0;
+}
+.dnTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 9pt;
+  border: 0.5pt solid #000;
+}
+.dnTable th {
+  color: #000;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 3px 4px;
+  border: 0.5pt solid #000;
+  text-align: center;
+  line-height: 1.25;
+}
+.dnTable td {
+  border: 0.5pt solid #000;
+  padding: 3px 6px;
+  vertical-align: middle;
+  line-height: 1.25;
+}
+.dnTable .sum td {
+  font-weight: 700;
+  border-top: 1pt solid #000;
+}
+.dnFoot {
+  display: flex;
+  justify-content: space-between;
+  margin-top: auto;
+  padding-top: 60px;
+  font-size: 9pt;
+  font-weight: 700;
+}
+.dnFoot div {
+  text-decoration: underline;
+}
+
+@media print {
+  .sheetInvoice,
+  .sheetDn {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  /* One full page, so the signatures sit at its foot (a hair under A4: no blank page). */
+  .sheetInvoice,
+  .sheetDn {
+    height: 296mm;
+    min-height: 0 !important;
+    overflow: hidden;
+  }
+}

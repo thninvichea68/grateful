@@ -42,6 +42,9 @@ const PdfToolsPage = lazy(() =>
 const FollowUpPage = lazy(() =>
   import('./pages/FollowUpPage').then((m) => ({ default: m.FollowUpPage })),
 );
+const DriversPage = lazy(() =>
+  import('./pages/DriversPage').then((m) => ({ default: m.DriversPage })),
+);
 const QuotationsPage = lazy(() =>
   import('./pages/QuotationsPage').then((m) => ({ default: m.QuotationsPage })),
 );
@@ -154,6 +157,12 @@ const PrintRecordSummaryPackPage = lazy(() =>
 );
 const PrintSealPlansPage = lazy(() =>
   import('./pages/print/PrintSealPlansPage').then((m) => ({ default: m.PrintSealPlansPage })),
+);
+const PrintVgmPage = lazy(() =>
+  import('./pages/print/PrintVgmPage').then((m) => ({ default: m.PrintVgmPage })),
+);
+const PrintInvPlPage = lazy(() =>
+  import('./pages/print/PrintInvPlPage').then((m) => ({ default: m.PrintInvPlPage })),
 );
 const guard = (permission: Permission, el: ReactNode) => (
   <RequirePermission permission={permission}>
@@ -304,6 +313,32 @@ export const router = createBrowserRouter([
     ),
   },
   {
+    // An export shipment → Export INV + PL → PDF: invoice and packing list pages, ?stamp= optional.
+    path: '/print/invoice-packing-list/:id',
+    element: (
+      <RequireAuth>
+        <RequirePermission permission="shipments:read">
+          <Suspense fallback={null}>
+            <PrintInvPlPage />
+          </Suspense>
+        </RequirePermission>
+      </RequireAuth>
+    ),
+  },
+  {
+    // An export CY/CY shipment → VGM → PDF: one A4 page per container, the form twice.
+    path: '/print/vgm/:id',
+    element: (
+      <RequireAuth>
+        <RequirePermission permission="shipments:read">
+          <Suspense fallback={null}>
+            <PrintVgmPage />
+          </Suspense>
+        </RequirePermission>
+      </RequireAuth>
+    ),
+  },
+  {
     // Seal Plans → ⋯ → Export PDF: the filtered schedule on A4 landscape.
     path: '/print/seal-plans',
     element: (
@@ -388,6 +423,7 @@ export const router = createBrowserRouter([
       { path: 'plans/new', element: guard('shipments:write', <ShipmentFormPage />) },
       { path: 'plans/:id', element: guard('shipments:read', <ShipmentFormPage />) },
       { path: 'seal-plans', element: guard('sealplans:read', <SealPlansPage />) },
+      { path: 'drivers', element: guard('drivers:read', <DriversPage />) },
       {
         // CO: CO Plans and Breakdown, the sidebar dropdown.
         path: 'co',

@@ -661,6 +661,37 @@ accountingRouter.post(
     res.json(await docs.getDoc(type, id));
   },
 );
+/** Leave a tax invoice, DIS or debit note off its month statement, or put it back on. */
+accountingRouter.post(
+  '/docs/:type/:id/statement',
+  requirePermission('accounting:write'),
+  async (req, res) => {
+    const { type } = parse(typeParam, req.params);
+    const { id } = parse(idParam, req.params);
+    if (!docs.isIssueDated(type))
+      throw badRequest('Only tax invoices, disbursements and debit notes are on a statement');
+    const { excluded } = parse(z.object({ excluded: z.boolean() }), req.body);
+    await docs.setStatementExcluded(type, id, excluded, req);
+    res.json({ excluded });
+  },
+);
+/** Restore a cancelled tax invoice, DIS or debit note, with a reason kept in the audit history. */
+accountingRouter.post(
+  '/docs/:type/:id/restore',
+  requirePermission('accounting:write'),
+  async (req, res) => {
+    const { type } = parse(typeParam, req.params);
+    const { id } = parse(idParam, req.params);
+    if (!docs.isIssueDated(type))
+      throw badRequest('Only tax invoices, disbursements and debit notes can be restored');
+    const { reason } = parse(
+      z.object({ reason: z.string().trim().min(3, 'Give a reason for restoring').max(300) }),
+      req.body,
+    );
+    await docs.restoreDoc(type, id, reason, req);
+    res.json(await docs.getDoc(type, id));
+  },
+);
 /**
  * Authorised correction of an issued tax invoice, DIS or debit note: its number and/or issue
  * date, with a required reason kept in the audit history.
@@ -681,6 +712,7 @@ accountingRouter.post(
           .regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter the date')
           .optional(),
         reason: z.string().trim().min(3, 'Give a reason for the correction').max(300),
+        swap: z.boolean().optional(),
       }),
       req.body,
     );

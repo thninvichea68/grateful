@@ -346,6 +346,30 @@ describe('client billing: a client month', () => {
       'JR2609002 DRAFT',
     ]);
     expect(pack.docs[2].lines).toHaveLength(9);
+
+    // Exclude from statement: GS26-003 leaves the statement, stays issued and in the ledger.
+    type Slot = { id: string; number: string; excluded?: boolean };
+    const slotOf = (mm: typeof m, no: string) =>
+      mm.rows
+        .flatMap((r: { docs: Record<string, Slot[]> }) => Object.values(r.docs).flat())
+        .find((d: Slot) => d.number === no) as Slot;
+    const inv3 = slotOf(m, 'GS26-003');
+    const off = await acc('post', `/docs/tax-invoices/${inv3.id}/statement`, {
+      body: { excluded: true },
+    });
+    expect(off.status).toBe(200);
+    m = (await month(b.jr.id)).body;
+    expect(slotOf(m, 'GS26-003').excluded).toBe(true);
+    expect(m.statements.INVOICE.total).toBe('903.45');
+    expect(m.statements.INVOICE.lines).toEqual([
+      expect.objectContaining({ invNo: 'GS26-002', disNo: 'DIS002', amount: '903.45' }),
+    ]);
+    expect((await acc('get', `/docs/tax-invoices/${inv3.id}`)).body.status).toBe('ISSUED');
+    // Back on the statement.
+    await acc('post', `/docs/tax-invoices/${inv3.id}/statement`, { body: { excluded: false } });
+    m = (await month(b.jr.id)).body;
+    expect(slotOf(m, 'GS26-003').excluded).toBe(false);
+    expect(m.statements.INVOICE.total).toBe('1123.45');
   });
 
   it('automatic numbers continue after numbers typed in the ledger', async () => {

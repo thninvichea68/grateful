@@ -18,6 +18,7 @@ import { useToast } from '../components/Toast';
 import { api } from '../lib/api';
 import { queryKeys } from '../lib/queryKeys';
 import { formResolver } from '../lib/zodForm';
+import { ClearanceWaitingCard } from './followup/ClearanceWaitingCard';
 
 const PRIORITY_COLOR = {
   HIGH: 'var(--accent-rose)',
@@ -234,6 +235,7 @@ export function FollowUpPage() {
           />
         )}
       </div>
+      {can('shipments:read') && <ClearanceWaitingCard />}
       {open && <FollowUpModal row={open === 'new' ? null : open} onClose={() => setOpen(null)} />}
     </section>
   );

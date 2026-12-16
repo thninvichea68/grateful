@@ -1,0 +1,204 @@
+/* Drivers → Assign: one row per shipment, one chip per container (or the whole shipment). */
+
+/* Joined toggle buttons: Import | Export, Needs driver | Show All. */
+.segment {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-subtle);
+}
+.segment button {
+  padding: 6px 14px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.segment button:hover {
+  color: var(--text-primary);
+}
+.segment button.segOn {
+  background: var(--bg-surface);
+  color: var(--accent-primary);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+}
+
+.table td {
+  vertical-align: middle;
+}
+
+.ref {
+  font-weight: 600;
+  color: var(--accent-primary);
+  white-space: nowrap;
+}
+
+/* Type in its own colour, as on Credit Note and Record Summary: Import cyan, Export blue. */
+.type {
+  font-weight: 600;
+}
+.imp {
+  color: var(--accent-primary);
+}
+.exp {
+  color: var(--accent-blue);
+}
+
+/* Shipment: CY / LCL / AIR / TRUCK, with a CY shipment's container sizes. */
+.mode {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.sizes {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+/* Container chips: one line each. */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 620px;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font: inherit;
+  white-space: nowrap;
+}
+button.chip {
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+.no {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.size {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+}
+
+/* Waiting for a driver: dashed accent outline. */
+.open {
+  border: 1px dashed var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 5%, var(--bg-surface));
+}
+.open:hover {
+  border-style: solid;
+  background: color-mix(in srgb, var(--accent-primary) 12%, var(--bg-surface));
+}
+.plus {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--accent-primary);
+}
+.cta {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent-primary);
+}
+
+/* Assigned: status dot, container, then the driver and plate. */
+.done:hover {
+  border-color: var(--accent-primary);
+}
+.idle .no {
+  color: var(--text-secondary);
+}
+.who {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.plate {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-tertiary);
+}
+.pending {
+  background: var(--status-pending-fg);
+}
+.progress {
+  background: var(--status-progress-fg);
+}
+.completed {
+  background: var(--status-completed-fg);
+}
+.neutral {
+  background: var(--text-tertiary);
+}
+
+/* Assigned: a small bar and n/m. */
+.meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.meter .bar {
+  position: relative;
+  width: 56px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+.meter .bar > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+}
+.none {
+  color: var(--status-pending-fg);
+}
+.part {
+  color: var(--status-progress-fg);
+}
+.full {
+  color: var(--status-completed-fg);
+}
+.none .bar > span,
+.part .bar > span,
+.full .bar > span {
+  background: currentColor;
+}

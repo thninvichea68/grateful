@@ -37,6 +37,22 @@ export function invoiceFileName(d: BillingDoc): string {
   return name.replace(/[^A-Za-z0-9._-]+/g, '_');
 }
 
+/**
+ * A short sheet name, as in the client's workbook: "222" for tax invoice GS26-222, "D001" for
+ * debit note JR2606001; a disbursement keeps its number (DIS242), a draft its file name.
+ */
+export function invoiceSheetName(d: BillingDoc): string {
+  const no = d.number?.trim() ?? '';
+  const tax = d.type === 'tax-invoices' && /^GS\d{2}-(\d+)$/.exec(no);
+  if (tax) return tax[1]!;
+  const dn = d.type === 'debit-notes' && /(\d{3})$/.exec(no);
+  if (dn) return `D${dn[1]}`;
+  return invoiceFileName(d);
+}
+
+/** Cyan sheet tab, marking a debit note's sheet (green in the client's workbook). */
+const DN_TAB = { argb: 'FF00FFFF' };
+
 export const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 /** The workbook as a file to save. */
@@ -74,7 +90,7 @@ const INVOICE_MARGINS = { left: 5, right: 5, top: 5, bottom: 5 };
 export async function exportInvoiceExcel(d: BillingDoc, c: CompanyInfo) {
   const { default: ExcelJS } = await import('exceljs');
   const wb = new ExcelJS.Workbook();
-  addDocSheet(wb, d, c, await logoDataUrl(), invoiceFileName(d));
+  addDocSheet(wb, d, c, await logoDataUrl(), invoiceSheetName(d));
   saveBlob(await workbookBlob(wb), `${invoiceFileName(d)}.xlsx`);
 }
 
@@ -87,8 +103,9 @@ export function addDocSheet(
   name: string,
 ): string {
   const ws = a4Sheet(wb, name, INVOICE_MARGINS, true);
+  if (d.type === 'debit-notes') ws.properties.tabColor = DN_TAB;
   return d.type === 'debit-notes'
-    ? debitNote(ws, d)
+    ? debitNote(wb, ws, d)
     : taxOrDisbursement(wb, ws, d, c, logo, d.type === 'tax-invoices');
 }
 
@@ -108,7 +125,8 @@ export function addPairSheet(
   // Excel ignores manual breaks on a sheet scaled to fit, so a fixed scale that keeps each
   // half on its page (the foot is pushed to A4_INVOICE_PT, which prints a little over A4).
   Object.assign(ws.pageSetup, { fitToPage: false, scale: 98 });
-  const pair = { lines: Math.max(tax.lines.length, dis.lines.length) };
+  // `foot`: the signatures' row, set by the first half for the second to use.
+  const pair = { lines: Math.max(tax.lines.length, dis.lines.length), foot: { row: 0 } };
   const refs: [string, string] = [
     taxOrDisbursement(wb, ws, tax, c, logo, true, { ...pair, o: 0 }),
     taxOrDisbursement(wb, ws, dis, c, logo, false, { ...pair, o: 8 }),
@@ -122,6 +140,7 @@ export function addPairSheet(
 export const EN = 'Arial'; // the sheets' Helvetica
 export const KM = 'Khmer OS Siemreap';
 export const MUOL = 'Khmer OS Muol';
+export const MUOL_LIGHT = 'Khmer OS Muol Light';
 export const f = (name: string, size: number, extra: Partial<Font> = {}): Partial<Font> => ({
   name,
   size,
@@ -137,6 +156,9 @@ export const box = (e: Borders['top'] = THIN) => ({ top: e, left: e, bottom: e, 
 export const MONEY = '#,##0.00';
 export const MONEY3 = '#,##0.000';
 export const RIEL = '#,##0';
+/** The gross weight and the exchange rate as numbers, their unit after them (sample sheet). */
+const KGS = '#,##0\\ "KGS"';
+const KHR = '#,##0\\ "KHR"';
 /** 02-JUN-2026 on the invoices, 03-Sep-2026 on the statements. */
 export const DATE_UPPER = 'dd\\-mmm\\-yyyy';
 export const num = (v: string | number | null | undefined) => Number(v ?? 0) || 0;
@@ -162,21 +184,10 @@ export const longDate = (iso: string) => {
 /** 2026-09-03 → a date cell (midnight UTC, the way ExcelJS writes it). */
 export const dateCell = (iso: string) =>
   /^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(`${iso}T00:00:00Z`) : iso;
-const fixed2 = (v: string) =>
-  Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const kgs = (v: string) => (v ? `${fixed2(v)} KGS` : '');
 const cbm = (v: string) =>
   v ? `${Number(v).toLocaleString('en-US', { maximumFractionDigits: 3 })} CBM` : '';
-/**
- * CTNR NO: …, or FLIGHT NO: … for a shipment by air: what the document's Container No. holds,
- * else the shipment's flight no.
- */
 /** The house bill's label: HAWB (house air waybill) by air, else HBL. */
 const blLabel = (d: BillingDoc) => (h(d, 'transportMode') === 'AIR' ? 'HAWB' : 'HBL');
-const ctnrLine = (d: BillingDoc) =>
-  h(d, 'transportMode') === 'AIR'
-    ? `FLIGHT NO: ${(h(d, 'containerNo') || h(d, 'flightNo')).toUpperCase()}`
-    : `CTNR NO: ${container(d)}`;
 /** The VOLUME line: "NON" by air (no CBM), the container size (40'HQ) for CY, else the CBM. */
 const volume = (d: BillingDoc) => {
   if (h(d, 'transportMode') === 'AIR') return 'NON';
@@ -242,7 +253,7 @@ export function logoImage(wb: Workbook, logo: string): number {
   return id;
 }
 
-type Value = string | number | Date | { formula: string; result?: number | string } | null;
+export type Value = string | number | Date | { formula: string; result?: number | string } | null;
 type Align = 'left' | 'center' | 'right';
 type PutRest = Parameters<typeof put> extends [unknown, unknown, unknown, ...infer T] ? T : never;
 /**
@@ -304,9 +315,9 @@ type Part = { text: string; font: Partial<Font> };
 const KHMER = /[ក-៿᧠-᧿​]/;
 
 /**
- * Split text runs by script, as the printed sheet draws mixed text: Khmer in the Khmer font
- * (Muol stays Muol), English letters and figures in Arial. Spaces and punctuation stay with the
- * text before them; size, bold and colour are kept.
+ * Split text runs by script, as the sample sheets draw mixed text: Khmer in the Khmer font
+ * (Muol stays Muol), English letters, figures and symbols ( / : ( ) # . , - ) in Arial. Only
+ * spaces between two Khmer words stay Khmer. Size, bold and colour are kept.
  */
 export function byScript(parts: Part[]): Part[] {
   const out: Part[] = [];
@@ -314,24 +325,21 @@ export function byScript(parts: Part[]): Part[] {
     // A Khmer font (Siemreap, Muol, Muol Light…) stays for the Khmer; Arial takes the rest.
     const isKmFont = /khmer/i.test(p.font.name ?? '');
     const khmerFont = isKmFont ? p.font.name : KM;
-    let text = '';
-    let km: boolean | null = null;
-    const flush = () => {
-      if (!text) return;
-      const name = km ? khmerFont : isKmFont ? EN : p.font.name;
-      out.push({ text, font: { ...p.font, name } });
-      text = '';
-    };
-    for (const ch of p.text) {
-      // Spaces and punctuation keep the script of the text before them.
-      const strong = KHMER.test(ch) ? true : /[A-Za-z0-9]/.test(ch) ? false : null;
-      if (strong !== null) {
-        if (km !== null && strong !== km) flush();
-        km = strong;
-      }
-      text += ch;
+    const other = isKmFont ? EN : p.font.name;
+    // Each character: Khmer (true), not (false), or a space, settled by its neighbours (null).
+    const chars = [...p.text];
+    const km = chars.map((ch) => (KHMER.test(ch) ? true : /\s/.test(ch) ? null : false));
+    for (let i = 0; i < km.length; i++) {
+      if (km[i] !== null) continue;
+      let j = i;
+      while (j < km.length && km[j] === null) j++;
+      const kmRun = i > 0 && km[i - 1] === true && j < km.length && km[j] === true;
+      for (let k = i; k < j; k++) km[k] = kmRun;
+      i = j - 1;
     }
-    flush();
+    chars.forEach((ch, i) =>
+      out.push({ text: ch, font: { ...p.font, name: km[i] ? khmerFont : other } }),
+    );
   }
   // Merge neighbours that ended up in the same font.
   return out.reduce<Part[]>((acc, p) => {
@@ -342,16 +350,19 @@ export function byScript(parts: Part[]): Part[] {
   }, []);
 }
 /**
- * Breaks text into lines of at most `max` characters at spaces, keeping each part's font:
- * a cell that isn't merged can't wrap across the cells its text runs into, so each line
- * gets a row of its own.
+ * Breaks text into lines of at most `max` characters, and at most `maxPx` wide as printed
+ * (see textPx), at spaces, keeping each part's font: a cell that isn't merged can't wrap
+ * across the cells its text runs into, so each line gets a row of its own.
  */
-function lineUp(parts: Part[], max: number): Part[][] {
+function lineUp(parts: Part[], max: number, maxPx = Infinity): Part[][] {
   const lines: Part[][] = [[]];
   let len = 0;
   for (const p of parts)
     for (const word of p.text.split(/(?<= )/)) {
-      if (len > 0 && len + word.trimEnd().length > max) {
+      const wide = () =>
+        textPx(byScript([...lines[lines.length - 1]!, { text: word.trimEnd(), font: p.font }])) >
+        maxPx;
+      if (len > 0 && (len + word.trimEnd().length > max || wide())) {
         lines.push([]);
         len = 0;
       }
@@ -363,6 +374,12 @@ function lineUp(parts: Part[], max: number): Part[][] {
       else line.push({ text, font: p.font });
       len += text.length;
     }
+  // No space left at a line's end.
+  for (const line of lines) {
+    const last = line[line.length - 1];
+    if (last) last.text = last.text.trimEnd();
+    if (last && !last.text) line.pop();
+  }
   return lines;
 }
 
@@ -371,6 +388,7 @@ function putLine(ws: Worksheet, row: number, col: number, line: Part[] | undefin
   const cell = ws.getCell(row, col);
   cell.alignment = { horizontal: h, vertical: 'middle' };
   if (!line?.length) return;
+  line = byScript(line);
   if (line.length === 1) {
     cell.value = line[0]!.text;
     cell.font = line[0]!.font;
@@ -404,43 +422,11 @@ function textPx(line: Part[]): number {
 }
 
 /**
- * Where the right-hand details start, as on the sheet: their lines are left-aligned under each
- * other and the block sits against the right edge, so it starts in the column that leaves just
- * room for its widest line (never left of `min`). `widths` are the columns' px, first to last.
+ * The room (px) for a left-hand line: the columns before the right side's first column
+ * `rc` (1-based), less a little gap so a line never touches the text beside it.
  */
-function rightStart(lines: Part[][], widths: number[], min: number): number {
-  const need = Math.max(0, ...lines.map(textPx));
-  let room = 0;
-  for (let col = widths.length; col > min; col--) {
-    room += widths[col - 1]!;
-    if (room >= need) return col;
-  }
-  return min;
-}
-
-/**
- * The right side of a document whose first two lines are the number and the date as
- * [label, value]: where the side starts (`rc`) and the column both values start in (`vc`),
- * the first one after the longer label, so they line up as on the printed sheet.
- */
-function rightWithPairs(
-  rights: Part[][][],
-  pairs: Part[][],
-  widths: number[],
-  min: number,
-): { rc: number; vc: number } {
-  const labelPx = Math.max(...pairs.map((p) => textPx([p[0]!])));
-  const valuePx = Math.max(...pairs.map((p) => textPx([p[1]!])));
-  const span = (from: number, to: number) =>
-    widths.slice(from - 1, to - 1).reduce((a, b) => a + b, 0);
-  const valueCol = (start: number) => {
-    let col = start;
-    while (col <= widths.length && span(start, col) < labelPx) col++;
-    return col;
-  };
-  let rc = rightStart(rights.slice(2).flat(), widths, min);
-  while (rc > min && span(valueCol(rc), widths.length + 1) < valuePx) rc--;
-  return { rc, vc: valueCol(rc) };
+function leftRoom(widths: number[], rc: number): number {
+  return widths.slice(0, rc - 1).reduce((a, b) => a + b, 0) - 12;
 }
 
 /** Add a border to one side of every cell in a row's span. */
@@ -460,17 +446,18 @@ export const height = (ws: Worksheet, row: number, pt: number) => {
 };
 
 /**
- * Pushes what follows to the page foot, like the sheet's "margin-top: auto": rows `row` and
- * `row + 1` share the height left on a `page`-point page after the rows above and `after`
- * points below (two rows, as Excel caps a row at 409 pt). Returns the row after them.
+ * Pushes what follows to the page foot, like the sheet's "margin-top: auto": the height left
+ * on a `page`-point page after the rows above and `after` points below is filled with blank
+ * rows of about Excel's standard 15 pt, as in the client's workbook (not a few tall rows).
+ * Returns the row after them.
  */
 export function pushToFoot(ws: Worksheet, row: number, after: number, page: number): number {
   let used = 0;
   for (let r = 1; r < row; r++) used += ws.getRow(r).height ?? 15;
-  const gap = Math.min(818, Math.max(12, page - used - after));
-  height(ws, row, gap / 2);
-  height(ws, row + 1, gap / 2);
-  return row + 2;
+  const gap = Math.max(12, page - used - after);
+  const rows = Math.max(1, Math.round(gap / 15));
+  for (let i = 0; i < rows; i++) height(ws, row + i, gap / rows);
+  return row + rows;
 }
 
 /** DRAFT / CANCELLED in red at the top right, for the sheet's faint stamp. */
@@ -536,6 +523,61 @@ export function masthead(
 
 /* ------------------------- Tax invoice / disbursement ------------------------- */
 
+/**
+ * Where a shipment's details already are in the workbook ('421'!G15 and what it holds), by
+ * accounting record: the first sheet to show them (its tax invoice, else its disbursement)
+ * notes them, and the record's debit note points at them with ='CELL' instead of repeating.
+ */
+type Shared = Map<string, { ref: string; value: string | number }>;
+const sharedCells = new WeakMap<Workbook, Map<string, Shared>>();
+function shipmentCells(wb: Workbook, d: BillingDoc): Shared | null {
+  if (!d.accountingRecordId) return null;
+  let byRecord = sharedCells.get(wb);
+  if (!byRecord) sharedCells.set(wb, (byRecord = new Map()));
+  let cells = byRecord.get(d.accountingRecordId);
+  if (!cells) byRecord.set(d.accountingRecordId, (cells = new Map()));
+  return cells;
+}
+/** Details the debit note takes from the disbursement rather than the tax invoice (sample). */
+const FROM_DISBURSEMENT = new Set(['date', 'HBL:#label', 'BL']);
+
+/**
+ * Where each document's number, date and house bill are in the workbook, by its number, so
+ * the account statements can point at them with ='CELL' (see packExport).
+ */
+export type DocCells = Partial<
+  Record<'number' | 'date' | 'bl', { ref: string; value: string | number }>
+>;
+const docCellsByBook = new WeakMap<Workbook, Map<string, DocCells>>();
+export function docCells(wb: Workbook, number: string | null | undefined): DocCells {
+  return (number && docCellsByBook.get(wb)?.get(number)) || {};
+}
+function noteDocCell(
+  wb: Workbook,
+  d: BillingDoc,
+  field: keyof DocCells,
+  ws: Worksheet,
+  row: number,
+  col: number,
+  value: string | number,
+) {
+  if (!d.number || value === '') return;
+  let byNo = docCellsByBook.get(wb);
+  if (!byNo) docCellsByBook.set(wb, (byNo = new Map()));
+  const cells = byNo.get(d.number) ?? {};
+  cells[field] = { ref: `'${ws.name}'!${ws.getColumn(col).letter}${row}`, value };
+  byNo.set(d.number, cells);
+}
+
+/** A shipment detail's value, or a formula pointing at the same value on another sheet. */
+function linked(cells: Shared | null, key: string, value: string | number, prefix = ''): Value {
+  const at = cells?.get(key);
+  if (value === '' || !at || at.value !== value) return prefix ? `${prefix}${value}` : value;
+  return prefix
+    ? { formula: `"${prefix}"&${at.ref}`, result: `${prefix}${value}` }
+    : { formula: at.ref, result: value };
+}
+
 function taxOrDisbursement(
   wb: Workbook,
   ws: Worksheet,
@@ -545,7 +587,7 @@ function taxOrDisbursement(
   tax: boolean,
   /** Beside another document (see addPairSheet): its first column less one, and the line
    * rows both lay out, so their totals and signatures fall on the same rows. */
-  pair: { o: number; lines: number } = { o: 0, lines: 0 },
+  pair: { o: number; lines: number; foot?: { row: number } } = { o: 0, lines: 0 },
 ): string {
   const { o } = pair;
   // No merged cells on the invoice sheets.
@@ -573,8 +615,9 @@ function taxOrDisbursement(
   const vat = fmtVatPercent(d.header.vatRate ?? DEFAULT_VAT_PERCENT);
   // …and its names: VAT, or the tax it was given instead (ពន្ធកាត់ទុក 15%…).
   const taxLbl = taxInvoiceLabels(vat, d.header);
-  // The sheet's columns (px): No, Description, Quantity, Unit, Unit Price, Sub Total, VAT, Amount.
-  const COLS_PX = [32, 313, 55, 48, 70, 75, 65, 75];
+  // The sheet's columns (px): No, Description, Quantity, Unit, Unit Price, Sub Total, VAT, Amount,
+  // as on the sample sheet (the disbursement beside a tax invoice a little wider in A and G).
+  const COLS_PX = o ? [35, 313, 55, 48, 70, 75, 82, 75] : [34, 313, 55, 48, 70, 75, 79, 75];
   px(...COLS_PX).forEach((w, i) => (ws.getColumn(i + 1 + o).width = w.width));
   const ALL: [number, number] = [1, 8];
   // Row 1: room for the DRAFT / CANCELLED mark.
@@ -593,78 +636,138 @@ function taxOrDisbursement(
   ht(r + 4, 12);
   r += 5;
 
-  // Customer on the left (from A), document and shipment on the right: lines left-aligned
-  // under each other, the block against the right edge (from D at most, as the sheet's
-  // 1.25fr to 1fr leaves the right side).
+  // As on the sample sheet: the customer down the left from A, the document and the shipment
+  // down the right, labels in D and values in G, each side on rows of its own. A label and
+  // its value sit in cells of their own, so the disbursement beside a tax invoice (and a
+  // statement) can point at them with ='CELL' rather than repeat them.
   const val = f(EN, 10);
   const ship = f(EN, 9);
   const kmLbl = f(KM, 10);
-  const left: (Part[] | string)[] = [
-    [
-      { text: 'ឈ្មោះអតិថិជន', font: f(MUOL, 10) },
-      { text: ' / Customer:', font: f(EN, 10, { bold: true }) },
-      { text: ` ${h(d, 'customerNameKm')}`, font: f(MUOL, 10) },
-    ],
-    [{ text: h(d, 'customerNameEn'), font: f(EN, 10, { bold: true }) }],
-    [
-      { text: 'អាស័យដ្ឋាន / Address: ', font: kmLbl },
-      { text: h(d, 'customerAddress'), font: val },
-    ],
-    [
-      { text: 'លេខ អតប (VATTIN) : ', font: kmLbl },
-      { text: h(d, 'customerVattin'), font: val },
-    ],
-    `SHIPPER: ${h(d, 'shipper')}`,
-    `CONSIGNEE: ${h(d, 'consignee')}`,
-    `${blLabel(d)}: ${h(d, 'hbl')}`,
-    `QUANTITY: ${pkgs(d)}`,
+  const [RC, VC] = [4, 7]; // D, G
+  const top0 = r;
+  // A cell of the shipment details: beside a tax invoice that holds the same, it points at it.
+  // `key`: noted for the record's debit note to point at (see shipmentCells).
+  const shared = shipmentCells(wb, d);
+  const copy = (
+    row: number,
+    col: number,
+    value: string | number,
+    font: Partial<Font>,
+    fmt = '',
+    key = '',
+  ) => {
+    const cell = P(row, [col, col], value, font, 'left', fmt ? { numFmt: fmt } : {});
+    const twin = o ? ws.getCell(row, col).value : null;
+    if (value !== '' && twin === value)
+      cell.value = { formula: `${ws.getColumn(col).letter}${row}`, result: value } as never;
+    if (key && value !== '' && shared && (!shared.has(key) || (!tax && FROM_DISBURSEMENT.has(key))))
+      shared.set(key, { ref: `'${ws.name}'!${ws.getColumn(col + o).letter}${row}`, value });
+    return cell;
+  };
+
+  // Left: customer, its English name, address and VATTIN (rows as wide as fits before D),
+  // then the shipper, consignee, house bill and quantity.
+  const leftPx = leftRoom(COLS_PX, RC);
+  const lefts: { line: Part[]; vattin?: boolean }[] = [
+    {
+      line: [
+        { text: 'ឈ្មោះអតិថិជន', font: f(MUOL_LIGHT, 10) },
+        { text: ' / Customer:', font: f(EN, 10, { bold: true }) },
+        { text: ` ${h(d, 'customerNameKm')}`, font: f(MUOL_LIGHT, 10) },
+      ],
+    },
+    ...lineUp([{ text: h(d, 'customerNameEn'), font: f(EN, 10, { bold: true }) }], 68, leftPx).map(
+      (line) => ({ line }),
+    ),
+    ...lineUp(
+      [
+        { text: 'អាស័យដ្ឋាន / Address: ', font: kmLbl },
+        { text: h(d, 'customerAddress'), font: val },
+      ],
+      68,
+      leftPx,
+    ).map((line) => ({ line })),
+    ...lineUp(
+      [
+        { text: 'លេខ អតប (VATTIN) : ', font: kmLbl },
+        { text: h(d, 'customerVattin'), font: val },
+      ],
+      68,
+      leftPx,
+    ).map((line) => ({ line, vattin: true })),
   ];
-  const right: (Part[] | string)[] = [
-    [
-      { text: tax ? 'លេខវិក្កយបត្រ / Invoice No: ' : 'លេខវិក្កយបត្រ / DIS-No: ', font: kmLbl },
-      { text: d.number ?? '', font: val },
-    ],
-    [
-      {
-        text: tax ? 'កាលបរិច្ឆេទ / Invoice Date: ' : 'កាលបរិច្ឆេទ / DIS-Date: ',
-        font: kmLbl,
-      },
-      { text: longDate(d.date), font: val },
-    ],
-    '', // one blank line before the shipment details, as on the sheet
-    `GROSS WEIGHT: ${kgs(h(d, 'grossWeightKg'))}`,
-    `VOLUME: ${volume(d)}`,
-    ctnrLine(d),
-    `POL: ${h(d, 'pol').toUpperCase()}`,
-    `POD: ${h(d, 'pod').toUpperCase()}`,
-    `EXCHANGE RATE: 1 USD = ${Math.round(num(h(d, 'exchangeRate'))).toLocaleString('en-US')} KHR`,
+  const shipLeft: [string, string][] = [
+    ['SHIPPER: ', h(d, 'shipper')],
+    ['CONSIGNEE: ', h(d, 'consignee')],
   ];
-  const parts = (v: Part[] | string | undefined): Part[] =>
-    typeof v === 'string' ? [{ text: v, font: ship }] : (v ?? []);
-  // A long value takes more rows (about 68 characters a line on the left, 58 on the right);
-  // the customer name stays on one line, as on the sheet.
-  const n = Math.max(left.length, right.length);
-  const lefts = Array.from({ length: n }, (_, i) =>
-    lineUp(parts(left[i]), i === 0 ? Infinity : 68),
-  );
-  const rights = Array.from({ length: n }, (_, i) => lineUp(parts(right[i]), 58));
-  // The number and the date: labels in one column, both values from the same column.
-  const pairs = [right[0], right[1]] as Part[][];
-  const { rc, vc } = rightWithPairs(rights, pairs, COLS_PX, 4);
-  for (let i = 0; i < n; i++) {
-    const lv = lefts[i]!;
-    const rv = rights[i]!;
-    for (let k = 0; k < Math.max(lv.length, rv.length); k++, r++) {
-      putLine(ws, r, o + 1, lv[k], 'left');
-      if (i < 2 && k === 0) {
-        putLine(ws, r, o + rc, [pairs[i]![0]!], 'left');
-        putLine(ws, r, o + vc, [pairs[i]![1]!], 'left');
-      } else if (i >= 2) putLine(ws, r, o + rc, rv[k], 'left');
-      ht(r, i === 3 ? 18 : 15);
+  // Right: the number and date, a blank row, then the shipment.
+  const rights: [string, string | number, string?][] = [
+    ['', ''],
+    ['', ''],
+    ['', ''],
+    ['GROSS WEIGHT: ', h(d, 'grossWeightKg') ? num(h(d, 'grossWeightKg')) : '', KGS],
+    ['VOLUME:', volume(d)],
+    h(d, 'transportMode') === 'AIR'
+      ? ['FLIGHT NO:', (h(d, 'containerNo') || h(d, 'flightNo')).toUpperCase()]
+      : ['CTNR NO:', container(d)],
+    ['POL: ', h(d, 'pol').toUpperCase()],
+    ['POD: ', h(d, 'pod').toUpperCase()],
+  ];
+  let row = top0;
+  // The customer block, then shipper and consignee, each as long as fits.
+  for (const { line } of lefts) {
+    putLine(ws, row, o + 1, line, 'left');
+    row += 1;
+  }
+  for (const [lbl, value] of shipLeft) {
+    const lines = lineUp([{ text: `${lbl}${value}`, font: ship }], 68, leftPx);
+    for (const line of lines) {
+      // One line: the debit note can point at it.
+      copy(row, 1, line.map((p) => p.text).join(''), ship, '', lines.length === 1 ? lbl : '');
+      row += 1;
     }
   }
-  ht(r, 10);
-  r += 1;
+  // HBL: label in A, number in B (HAWB, wider than A, stays one cell).
+  if (blLabel(d) === 'HBL') {
+    copy(row, 1, 'HBL:', ship, '', 'HBL:#label');
+    copy(row, 2, h(d, 'hbl'), ship, '', 'BL');
+    noteDocCell(wb, d, 'bl', ws, row, 2 + o, h(d, 'hbl'));
+  } else copy(row, 1, `HAWB: ${h(d, 'hbl')}`, ship);
+  row += 1;
+  copy(row, 1, `QUANTITY: ${pkgs(d)}`, ship, '', 'QUANTITY');
+  row += 1;
+  const leftEnd = row;
+
+  // The right side.
+  row = top0;
+  P(row, [RC, RC], tax ? 'លេខវិក្កយបត្រ / Invoice No: ' : 'លេខវិក្កយបត្រ / DIS-No: ', kmLbl);
+  P(row, [VC, VC], d.number ?? '', val);
+  noteDocCell(wb, d, 'number', ws, row, VC + o, d.number ?? '');
+  P(row + 1, [RC, RC], tax ? 'កាលបរិច្ឆេទ / Invoice Date: ' : 'កាលបរិច្ឆេទ / DIS-Date: ', kmLbl);
+  copy(row + 1, VC, longDate(d.date), val, '', 'date');
+  noteDocCell(wb, d, 'date', ws, row + 1, VC + o, longDate(d.date));
+  for (const [i, [lbl, value, fmt]] of rights.entries()) {
+    if (i < 3) continue;
+    copy(row + i, RC, lbl, ship, '', `${lbl.trim()}#label`);
+    if (value !== '') copy(row + i, VC, value, ship, fmt, `${lbl.trim()}#value`);
+  }
+  // EXCHANGE RATE: 1 USD = 4,084 KHR, the rate a number the KHR totals multiply by.
+  const rateRow = row + rights.length;
+  copy(rateRow, RC, 'EXCHANGE RATE:', ship);
+  copy(rateRow, 6, '1 USD =', ship);
+  copy(rateRow, VC, Math.round(num(h(d, 'exchangeRate'))), ship, KHR);
+  const rightEnd = rateRow + 1;
+
+  // Row heights: taller for the customer, its English name and the address's first line, and
+  // the VATTIN's row.
+  r = Math.max(leftEnd, rightEnd);
+  const vattinRow = top0 + lefts.findIndex((l) => l.vattin);
+  for (let k = top0; k < r; k++)
+    ht(k, [22.5, 19.5, 20.25][k - top0] ?? (k === vattinRow ? 18 : 15));
+  // A blank row, then a little space before the lines (as on the sample sheet).
+  ht(r, 15);
+  ht(r + 1, 10);
+  r += 2;
 
   // Lines: a 2px rule above and below the two-line headings.
   const heads: [string, string, Align][] = [
@@ -740,10 +843,11 @@ function taxOrDisbursement(
   r += 1;
   const top = r;
   const bold = f(EN, 8.2, { bold: true });
+  // The grand total's amounts a size larger (sample sheet).
+  const grandFont = f(EN, 10, { bold: true });
   const label = (text: string) =>
     P(r, tax ? [1, 3] : [1, 6], text, f(KM, 8.2, { bold: true }), 'right', { indent: 1 });
   if (tax) {
-    const rate = num(h(d, 'exchangeRate'));
     const rows: [string, Value, number][] = [
       ['សរុប SUB TOTAL', sum(F, num(d.totals.subtotal)), num(d.totals.subtotalKhr)],
       [taxLbl.total, sum(G, num(d.totals.vat)), num(d.totals.vatKhr)],
@@ -753,14 +857,16 @@ function taxOrDisbursement(
         num(d.totals.totalKhr),
       ],
     ];
-    for (const [text, usd, khr] of rows) {
+    for (const [i, [text, usd, khr]] of rows.entries()) {
+      const amt = i === 2 ? grandFont : bold;
       label(text);
       P(r, [4, 4], 'KHR', bold, 'center');
-      P(r, [6, 6], { formula: `ROUND(${H}${r}*${rate},0)`, result: khr }, bold, 'right', {
+      // Riel: the dollars times the exchange rate's cell.
+      P(r, [6, 6], { formula: `ROUND(${H}${r}*${G}${rateRow},0)`, result: khr }, amt, 'right', {
         numFmt: RIEL,
       });
       P(r, [7, 7], 'USD', bold, 'right');
-      P(r, [8, 8], usd, bold, 'right', { numFmt: MONEY });
+      P(r, [8, 8], usd, amt, 'right', { numFmt: MONEY });
       ht(r, 17);
       r += 1;
     }
@@ -771,10 +877,10 @@ function taxOrDisbursement(
       ['អាករលើតម្លៃបន្ថែម (VAT 0%)', '-'],
       ['សរុបរួម GRAND TOTAL', { formula: `${H}${top}`, result: total }],
     ];
-    for (const [text, usd] of rows) {
+    for (const [i, [text, usd]] of rows.entries()) {
       label(text);
       P(r, [7, 7], 'USD', bold, 'right');
-      P(r, [8, 8], usd, bold, 'right', { numFmt: MONEY });
+      P(r, [8, 8], usd, i === 2 ? grandFont : bold, 'right', { numFmt: MONEY });
       ht(r, 17);
       r += 1;
     }
@@ -800,7 +906,10 @@ function taxOrDisbursement(
   }
 
   // Signatures at the page foot: a 2px rule over each, buyer left, seller right.
-  r = pushToFoot(ws, r, 24 + 18 + 12 + 12, A4_INVOICE_PT);
+  // Beside another document, on the row its signatures took (its totals may run longer).
+  const foot = pair.foot;
+  r = foot?.row && r <= foot.row ? foot.row : pushToFoot(ws, r, 24 + 18 + 12 + 12, A4_INVOICE_PT);
+  if (foot && !foot.row) foot.row = r;
   RL(r, [1, 2], 'bottom', MEDIUM);
   RL(r, [6, 8], 'bottom', MEDIUM);
   ht(r, 24);
@@ -828,9 +937,9 @@ function taxOrDisbursement(
 
 /* ------------------------------ Debit note ------------------------------ */
 
-function debitNote(ws: Worksheet, d: BillingDoc): string {
-  // NO, DESCRIPTION, Q'TY, U/M, PRICE, TOTAL (px, as on the sheet).
-  const COLS_PX = [28, 445, 45, 55, 75, 85];
+function debitNote(wb: Workbook, ws: Worksheet, d: BillingDoc): string {
+  // NO, DESCRIPTION, Q'TY, U/M, PRICE, TOTAL (px, as on the sample sheet).
+  const COLS_PX = [35, 445, 53, 55, 70, 92];
   ws.columns = px(...COLS_PX);
   const ALL: [number, number] = [1, 6];
   stamp(ws, 1, 6, d.status);
@@ -840,69 +949,100 @@ function debitNote(ws: Worksheet, d: BillingDoc): string {
   height(ws, 3, 35); // the space under the headline
 
   // Laid out like the tax invoice's details, in English only. A debit note of no shipment
-  // (e.g. the monthly MIH / payroll fee) shows what it charges.
+  // (e.g. the monthly MIH / payroll fee) shows what it charges. Each label and value in a
+  // cell of its own; a shipment detail its tax invoice (or disbursement) already shows in
+  // the workbook points at that cell (='421'!G15) rather than repeating it.
   const shipment = !!(h(d, 'hbl') || h(d, 'containerNo') || h(d, 'shipper'));
+  const cells = shipmentCells(wb, d);
   const val = f(EN, 10);
-  const left: ({ text: string; font: Partial<Font> }[] | string)[] = [
-    [
+  const ship = f(EN, 9);
+  type Row = { label: string; value: string | number; fmt?: string };
+  const gw = h(d, 'grossWeightKg');
+  const shipRows: Row[] = shipment
+    ? [
+        {
+          label: 'GROSS WEIGHT: ',
+          value: gw ? num(gw) : '',
+          fmt: KGS,
+        },
+        { label: 'VOLUME:', value: volume(d) },
+        h(d, 'transportMode') === 'AIR'
+          ? { label: 'FLIGHT NO:', value: (h(d, 'containerNo') || h(d, 'flightNo')).toUpperCase() }
+          : { label: 'CTNR NO:', value: container(d) },
+        { label: 'POL: ', value: h(d, 'pol').toUpperCase() },
+        { label: 'POD: ', value: h(d, 'pod').toUpperCase() },
+      ]
+    : [];
+  const rightRows: Row[] = [
+    { label: 'DN NO: ', value: d.number ?? '' },
+    { label: 'DN DATE: ', value: longDate(d.date) },
+    ...shipRows,
+  ];
+  // Labels in C, values in F (sample sheet); DN NO and DN DATE in 10 pt, the shipment in 9 pt.
+  const [rc, vc] = [3, 6];
+  const leftPx = leftRoom(COLS_PX, rc);
+
+  // The left side: customer and address as long as they take, then the shipment's.
+  const top0 = 4;
+  let row = top0;
+  const lines = (parts: Part[]) => lineUp(parts, 64, leftPx);
+  for (const line of [
+    ...lines([
       { text: 'CUSTOMER: ', font: f(EN, 10, { bold: true }) },
       { text: h(d, 'billTo'), font: f(EN, 10, { bold: true }) },
-    ],
-    [
-      { text: 'ADDRESS: ', font: val },
-      { text: h(d, 'address'), font: val },
-    ],
-    ...(shipment
-      ? [
-          `SHIPPER: ${h(d, 'shipper')}`,
-          `CONSIGNEE: ${h(d, 'consignee')}`,
-          `${blLabel(d)}: ${h(d, 'hbl')}`,
-          `QUANTITY: ${pkgs(d)}`,
-        ]
-      : [`CHARGE: ${h(d, 'reference')}`]),
-  ];
-  const right: ({ text: string; font: Partial<Font> }[] | string)[] = [
-    [
-      { text: 'DN NO: ', font: val },
-      { text: d.number ?? '', font: val },
-    ],
-    [
-      { text: 'DN DATE: ', font: val },
-      { text: longDate(d.date), font: val },
-    ],
-    ...(shipment
-      ? [
-          `GROSS WEIGHT: ${kgs(h(d, 'grossWeightKg'))}`,
-          `VOLUME: ${volume(d)}`,
-          ctnrLine(d),
-          `POL: ${h(d, 'pol').toUpperCase()}`,
-          `POD: ${h(d, 'pod').toUpperCase()}`,
-        ]
-      : []),
-  ];
-  const parts = (v: (typeof left)[number] | undefined): Part[] =>
-    typeof v === 'string' ? [{ text: v, font: f(EN, 9) }] : (v ?? []);
-  // A long value takes more rows (about 64 characters a line on the left, 40 on the right).
-  // The right side as on the tax invoice: left-aligned lines, against the right edge.
-  let r = 4;
-  const n = Math.max(left.length, right.length);
-  const lefts = Array.from({ length: n }, (_, i) => lineUp(parts(left[i]), 64));
-  const rights = Array.from({ length: n }, (_, i) => lineUp(parts(right[i]), 40));
-  // DN NO and DN DATE: labels in one column, both values from the same column.
-  const pairs = [right[0], right[1]] as Part[][];
-  const { rc, vc } = rightWithPairs(rights, pairs, COLS_PX, 3);
-  for (let i = 0; i < n; i++) {
-    const lv = lefts[i]!;
-    const rv = rights[i]!;
-    for (let k = 0; k < Math.max(lv.length, rv.length); k++, r++) {
-      putLine(ws, r, 1, lv[k], 'left');
-      if (i < 2 && k === 0) {
-        putLine(ws, r, rc, [pairs[i]![0]!], 'left');
-        putLine(ws, r, vc, [pairs[i]![1]!], 'left');
-      } else if (i >= 2) putLine(ws, r, rc, rv[k], 'left');
-      height(ws, r, 15);
+    ]),
+    ...lines([{ text: `ADDRESS: ${h(d, 'address')}`, font: val }]),
+  ])
+    putLine(ws, row++, 1, line, 'left');
+  const one = (value: Value) => put(ws, row++, [1, 1], value, ship, 'left', no);
+  if (shipment) {
+    for (const lbl of ['SHIPPER: ', 'CONSIGNEE: '] as const) {
+      const text = `${lbl}${h(d, lbl === 'SHIPPER: ' ? 'shipper' : 'consignee')}`;
+      const ls = lines([{ text, font: ship }]);
+      if (ls.length === 1) one(linked(cells, lbl, text));
+      else for (const line of ls) putLine(ws, row++, 1, line, 'left');
     }
-  }
+    // HBL: label in A, number in B, as on the disbursement (HAWB stays one cell).
+    if (blLabel(d) === 'HBL') {
+      put(ws, row, [1, 1], linked(cells, 'HBL:#label', 'HBL:'), ship, 'left', no);
+      put(ws, row, [2, 2], linked(cells, 'BL', h(d, 'hbl')), ship, 'left', no);
+      noteDocCell(wb, d, 'bl', ws, row, 2, h(d, 'hbl'));
+      row += 1;
+    } else one(`HAWB: ${h(d, 'hbl')}`);
+    one(linked(cells, 'QUANTITY', `QUANTITY: ${pkgs(d)}`));
+  } else
+    for (const line of lines([{ text: `CHARGE: ${h(d, 'reference')}`, font: ship }]))
+      putLine(ws, row++, 1, line, 'left');
+  const leftEnd = row;
+
+  // The right side.
+  rightRows.forEach((x, i) => {
+    const font = i < 2 ? val : ship;
+    const at = top0 + i;
+    put(
+      ws,
+      at,
+      [rc, rc],
+      i < 2 ? x.label : linked(cells, `${x.label.trim()}#label`, x.label),
+      font,
+      'left',
+      no,
+    );
+    if (x.value !== '')
+      put(
+        ws,
+        at,
+        [vc, vc],
+        // DN NO typed, DN DATE as on the disbursement when the same.
+        i === 0 ? x.value : linked(cells, i === 1 ? 'date' : `${x.label.trim()}#value`, x.value),
+        font,
+        'left',
+        { ...no, ...(x.fmt ? { numFmt: x.fmt } : {}) },
+      );
+    if (i < 2) noteDocCell(wb, d, i === 0 ? 'number' : 'date', ws, at, vc, x.value);
+  });
+  let r = Math.max(leftEnd, top0 + rightRows.length);
+  for (let k = top0; k < r; k++) height(ws, k, 15);
   height(ws, r, 28); // one blank line before the table
   r += 1;
 

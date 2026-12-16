@@ -17,9 +17,10 @@ import type {
 import { db } from '../../db/client';
 import { env } from '../../config/env';
 import { queryRows } from '../../lib/listing';
-import { periodDate } from '../../lib/shipmentDate';
+import { periodDate, shipmentDate } from '../../lib/shipmentDate';
 import { CHEA_JOIN, CHEA_STATUS } from '../accounting/clearFeePayments';
 import { LEDGER_DATE } from '../accounting/ledgerDate';
+import { deliverySummarySql } from '../../db/deliveryState';
 
 export interface Filters {
   from?: string | undefined;
@@ -94,6 +95,7 @@ async function counts(f: Filters) {
     exports: number;
     cleared: number;
     pending: number;
+    pendingExports: number;
     exceptions: number;
   }>(
     db,
@@ -103,6 +105,8 @@ async function counts(f: Filters) {
            (count(*) FILTER (WHERE s.direction = 'EXPORT'))::int AS exports,
            (count(*) FILTER (WHERE s.clearance_status = 'CLEARED'))::int AS cleared,
            (count(*) FILTER (WHERE s.clearance_status IN ('PENDING', 'IN_PROGRESS')))::int AS pending,
+           (count(*) FILTER (WHERE s.clearance_status IN ('PENDING', 'IN_PROGRESS')
+                               AND s.direction = 'EXPORT'))::int AS "pendingExports",
            (count(*) FILTER (WHERE s.clearance_status = 'EXCEPTION'))::int AS exceptions
     FROM shipments s ${shipWhere(f)}`,
   );
@@ -122,6 +126,7 @@ export async function kpis(
     exports: cur.exports,
     cleared: cur.cleared,
     clearancePending: cur.pending,
+    clearancePendingExports: cur.pendingExports,
     exceptions: cur.exceptions,
     previous: {
       total: before.total,
@@ -208,7 +213,11 @@ export async function forwarders(f: Filters): Promise<ForwarderRow[]> {
   );
 }
 
-/** The `top` busiest forwarders (ranked as in forwarders()), month by month through the period. */
+/**
+ * The `top` busiest forwarders (ranked as in forwarders()), month by month through the period,
+ * then one 'Others' series (id '') summing every other forwarder, so each month adds up to all
+ * shipments with a forwarder.
+ */
 export async function forwardersMonthly(
   f: Filters & Period,
   top = 5,
@@ -225,10 +234,18 @@ export async function forwardersMonthly(
       SELECT fw.id, fw.code, fw.name, sum(agg.n) AS total
       FROM agg JOIN forwarders fw ON fw.id = agg.id
       GROUP BY fw.id, fw.code, fw.name ORDER BY total DESC, fw.name LIMIT ${top}
+    ), others AS (
+      SELECT agg.m, sum(agg.n) AS n FROM agg WHERE agg.id NOT IN (SELECT id FROM ranked) GROUP BY 1
     )
-    SELECT to_char(months.m, 'YYYY-MM') AS month, r.id, r.code, coalesce(agg.n, 0)::int AS shipments
-    FROM ranked r CROSS JOIN months LEFT JOIN agg ON agg.id = r.id AND agg.m = months.m
-    ORDER BY r.total DESC, r.name, months.m`,
+    SELECT month, id, code, shipments FROM (
+      SELECT to_char(months.m, 'YYYY-MM') AS month, r.id::text AS id, r.code, coalesce(agg.n, 0)::int AS shipments,
+             0 AS grp, r.total, r.name, months.m
+      FROM ranked r CROSS JOIN months LEFT JOIN agg ON agg.id = r.id AND agg.m = months.m
+      UNION ALL
+      SELECT to_char(months.m, 'YYYY-MM'), '', 'Others', coalesce(o.n, 0)::int, 1, 0, '', months.m
+      FROM months LEFT JOIN others o ON o.m = months.m
+    ) x
+    ORDER BY grp, total DESC, name, m`,
   );
 }
 
@@ -473,18 +490,30 @@ export async function profit(
   };
 }
 
-export async function liveConsignments(f: Filters, limit = 8): Promise<LiveConsignment[]> {
+/**
+ * The dashboard's live list: exceptions, then shipments waiting for customs clearance (the
+ * Customs Cleared card's "pending", whatever the shipment's own status), then the rest still
+ * in progress; each group by its date (ETA, an export's ETD) closest to today.
+ */
+export async function liveConsignments(f: Filters, limit = 10): Promise<LiveConsignment[]> {
+  const date = shipmentDate();
   return queryRows<LiveConsignment>(
     db,
     sql`
     SELECT s.id, s.reference, c.code AS "clientCode", s.direction,
            coalesce((SELECT array_agg(invoice_no ORDER BY sort_order) FROM cargo_invoices WHERE shipment_id = s.id), '{}') AS "invoiceNos",
-           fw.name AS "forwarderName", p.name AS "clearancePortName", to_char(s.eta, 'YYYY-MM-DD') AS eta, s.status, s.clearance_status AS "clearanceStatus"
+           fw.name AS "forwarderName", p.name AS "clearancePortName",
+           to_char(${date}, 'YYYY-MM-DD') AS date, s.status, s.clearance_status AS "clearanceStatus",
+           ${deliverySummarySql} AS delivery
     FROM shipments s JOIN clients c ON c.id = s.client_id
     LEFT JOIN forwarders fw ON fw.id = s.forwarder_id LEFT JOIN ports p ON p.id = s.clearance_port_id
-    ${shipWhere({ ...f, from: undefined, to: undefined })} AND s.status IN ('IN_PROGRESS', 'PENDING', 'EXCEPTION')
-    ORDER BY CASE WHEN s.clearance_status = 'EXCEPTION' THEN 0 WHEN s.status = 'IN_PROGRESS' THEN 1 ELSE 2 END,
-             abs(s.eta - (now() AT TIME ZONE ${env.BUSINESS_TIMEZONE})::date) NULLS LAST
+    ${shipWhere({ ...f, from: undefined, to: undefined })}
+      AND (s.status IN ('IN_PROGRESS', 'PENDING', 'EXCEPTION')
+           OR s.clearance_status IN ('PENDING', 'IN_PROGRESS', 'EXCEPTION'))
+    ORDER BY CASE WHEN s.clearance_status = 'EXCEPTION' OR s.status = 'EXCEPTION' THEN 0
+                  WHEN s.clearance_status IN ('PENDING', 'IN_PROGRESS') THEN 1
+                  WHEN s.status = 'IN_PROGRESS' THEN 2 ELSE 3 END,
+             abs(${date} - (now() AT TIME ZONE ${env.BUSINESS_TIMEZONE})::date) NULLS LAST
     LIMIT ${limit}`,
   );
 }

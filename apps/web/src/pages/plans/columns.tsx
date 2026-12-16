@@ -1,5 +1,12 @@
 import type { ReactNode } from 'react';
-import { CLEARANCE_STATUS_LABEL, type ClearanceStatus, type ShipmentListItem } from '@gs/shared';
+import {
+  CLEARANCE_STATUS_LABEL,
+  SHIPMENT_DELIVERY_LABEL,
+  type ClearanceStatus,
+  type ShipmentDeliveryState,
+  type ShipmentDeliverySummary,
+  type ShipmentListItem,
+} from '@gs/shared';
 import { fmtDate, fmtMoney, fmtNum } from '../../lib/format';
 
 export interface PlanColumn {
@@ -51,6 +58,25 @@ const freightLabel = (v: string) => (v === 'ROAD' ? 'TRUCK' : v);
 /** The Terms column: CY/CY (full container) or LCL/LCL; none (air, loose road) = "-". */
 const termsLabel = (v: string) =>
   (({ FCL: 'CY/CY', LCL: 'LCL/LCL' }) as Record<string, string>)[v] ?? '-';
+
+const deliveryLabel = (v: string) => SHIPMENT_DELIVERY_LABEL[v as ShipmentDeliveryState] ?? v;
+const DELIVERY_COLOR: Record<ShipmentDeliveryState, string> = {
+  ASSIGNED: 'var(--status-pending-fg)',
+  IN_TRANSIT: 'var(--status-progress-fg)',
+  DELIVERED: 'var(--status-completed-fg)',
+};
+
+/** "In transit 1/2": where the trucks are (Driver Management); drivers and plates on hover. */
+export function DeliveryCell({ d }: { d: ShipmentDeliverySummary }) {
+  if (!d.state) return <>-</>;
+  const who = [...d.drivers, ...d.plates].join(', ');
+  return (
+    <span title={who || undefined} style={{ color: DELIVERY_COLOR[d.state], fontWeight: 600 }}>
+      {SHIPMENT_DELIVERY_LABEL[d.state]}
+      {d.total > 1 && ` ${d.delivered}/${d.total}`}
+    </span>
+  );
+}
 
 const declareNos = (r: ShipmentListItem) =>
   dash(r.declarations.map((d) => d.declareNo ?? 'Pending').join(', '));
@@ -111,7 +137,7 @@ export const BASE_COLUMNS: PlanColumn[] = [
   { key: 'hbl', label: 'HBL No', render: (r) => dash(r.hblNo) },
   {
     key: 'bookingNo',
-    label: 'Booking / SO',
+    label: 'Booking No',
     render: (r) => dash(r.bookingNo),
     exportOnly: true,
   },
@@ -140,6 +166,12 @@ export const BASE_COLUMNS: PlanColumn[] = [
     render: (r) => freightLabel(r.transportMode),
   },
   { key: 'terms', format: termsLabel, label: 'Terms', render: (r) => termsLabel(r.loadType) },
+  {
+    key: 'delivery',
+    format: deliveryLabel,
+    label: 'Delivery',
+    render: (r) => <DeliveryCell d={r.delivery} />,
+  },
 ];
 
 /** The prototype's plansExpandedColumns ("Expand All"). */
@@ -244,6 +276,16 @@ export const EXPANDED_COLUMNS: PlanColumn[] = [
   },
   { key: 'description', label: 'Description', render: (r) => dash(r.firstLine?.description) },
   { key: 'etdPort', label: 'ETD Port', render: (r) => dash(r.etdPort), exportOnly: true },
+  {
+    key: 'driver',
+    label: 'Driver',
+    render: (r) => <ListMore items={r.delivery.drivers} max={1} />,
+  },
+  {
+    key: 'truckPlate',
+    label: 'Truck Plate',
+    render: (r) => <ListMore items={r.delivery.plates} max={1} />,
+  },
   {
     key: 'remark',
     label: 'Remark',

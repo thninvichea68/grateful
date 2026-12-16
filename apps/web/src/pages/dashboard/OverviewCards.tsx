@@ -20,7 +20,13 @@ import {
   YAxis,
   type TooltipProps,
 } from 'recharts';
-import type { AccountRow, MonthlyVolumeRow, ProfitSummary } from '@gs/shared';
+import {
+  CLEARANCE_STATUS_LABEL,
+  type AccountRow,
+  type ClearanceStatus,
+  type MonthlyVolumeRow,
+  type ProfitSummary,
+} from '@gs/shared';
 import {
   useAccounts,
   useByCountry,
@@ -29,7 +35,7 @@ import {
   usePorts,
 } from '../../features/analytics';
 import { useAuth } from '../../auth/AuthProvider';
-import { ShipmentStatusPill } from '../../components/StatusPill';
+import { Pill, ShipmentStatusPill } from '../../components/StatusPill';
 import { fmtDate, fmtMoney } from '../../lib/format';
 import {
   CardDropdown,
@@ -43,7 +49,7 @@ import {
   monthLabel,
   niceMax,
 } from './parts';
-import { InvoiceNos } from '../plans/columns';
+import { DeliveryCell, InvoiceNos } from '../plans/columns';
 import { WorldMap } from './WorldMap';
 import { SingleClientVolume } from './SingleClientVolume';
 import acc from './AccountsCard.module.css';
@@ -1161,6 +1167,9 @@ export function ForwarderCard({ filters }: { filters: { from: string; to: string
 
 /* ------------------------------ Live consignments ------------------------------ */
 
+const CLEARANCE_TONE: Record<ClearanceStatus, 'completed' | 'progress' | 'pending' | 'exception'> =
+  { CLEARED: 'completed', IN_PROGRESS: 'progress', PENDING: 'pending', EXCEPTION: 'exception' };
+
 export function LiveConsignmentsCard() {
   const q = useLiveConsignments();
   const navigate = useNavigate();
@@ -1170,7 +1179,8 @@ export function LiveConsignmentsCard() {
         <div>
           <h3>Live Consignments Tracking</h3>
           <div className="create-header-desc" style={{ marginTop: 4 }}>
-            Exceptions first, then shipments in progress closest to their ETA.
+            Exceptions first, then shipments waiting for customs clearance, then shipments in
+            progress closest to their ETA / ETD.
           </div>
         </div>
         <Link to="/plans" className="filter-btn">
@@ -1186,14 +1196,16 @@ export function LiveConsignmentsCard() {
               <th>Transport</th>
               <th>Forwarder</th>
               <th>Clearance Port</th>
-              <th>ETA Port</th>
+              <th>ETA / ETD</th>
+              <th>Customs</th>
+              <th>Delivery</th>
               <th>Shipment Status</th>
             </tr>
           </thead>
           <tbody>
             {q.isLoading && (
               <tr>
-                <td colSpan={7}>
+                <td colSpan={9}>
                   <div className={dash.skeleton} style={{ minHeight: 120 }} />
                 </td>
               </tr>
@@ -1201,7 +1213,7 @@ export function LiveConsignmentsCard() {
             {!q.isLoading && !q.data?.length && (
               <tr>
                 <td
-                  colSpan={7}
+                  colSpan={9}
                   style={{ textAlign: 'center', color: 'var(--text-tertiary)', padding: 24 }}
                 >
                   Nothing in progress right now.
@@ -1221,9 +1233,33 @@ export function LiveConsignmentsCard() {
                 </td>
                 <td>{r.clientCode}</td>
                 <td>{r.direction}</td>
-                <td>{r.forwarderName ?? '-'}</td>
-                <td>{r.clearancePortName ?? '-'}</td>
-                <td>{fmtDate(r.eta)}</td>
+                <td>
+                  <span
+                    className="cell-ellipsis"
+                    style={{ maxWidth: 180 }}
+                    title={r.forwarderName ?? undefined}
+                  >
+                    {r.forwarderName ?? '-'}
+                  </span>
+                </td>
+                <td>
+                  <span
+                    className="cell-ellipsis"
+                    style={{ maxWidth: 160 }}
+                    title={r.clearancePortName ?? undefined}
+                  >
+                    {r.clearancePortName ?? '-'}
+                  </span>
+                </td>
+                <td>{fmtDate(r.date)}</td>
+                <td>
+                  <Pill tone={CLEARANCE_TONE[r.clearanceStatus]}>
+                    {CLEARANCE_STATUS_LABEL[r.clearanceStatus]}
+                  </Pill>
+                </td>
+                <td>
+                  <DeliveryCell d={r.delivery} />
+                </td>
                 <td>
                   <ShipmentStatusPill status={r.status} />
                 </td>

@@ -1,0 +1,119 @@
+/*
+ * Export INV + PL PDF: per cargo invoice an INVOICE page and a PACKING LIST page (A4 portrait),
+ * black on white regardless of the app theme; the grid copies the Excel sheet printed at 78%
+ * with its margins (top 0.5", left 0.4").
+ */
+.page {
+  min-height: 100vh;
+  background: #e5e7eb;
+  padding: 24px 12px 60px;
+  color: #000;
+}
+.toolbar {
+  max-width: 210mm;
+  margin: 0 auto 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: Arial, 'Helvetica', sans-serif;
+}
+.toolbar b {
+  margin-right: auto;
+  font-size: 13px;
+}
+.btn {
+  font: 700 13px/1 inherit;
+  padding: 10px 16px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  color: #0f172a;
+  cursor: pointer;
+}
+.btnPrimary {
+  composes: btn;
+  background: #0891b2;
+  border-color: #0891b2;
+  color: #fff;
+}
+.sheet {
+  width: 210mm;
+  min-height: 297mm;
+  margin: 0 auto 16px;
+  padding: 12.7mm 7.6mm 12.7mm 10.2mm;
+  box-sizing: border-box;
+  background: #fff;
+  box-shadow: 0 6px 30px rgba(15, 23, 42, 0.18);
+  break-after: page;
+}
+
+.grid {
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-family: 'Times New Roman', Times, serif;
+  font-size: 9.36pt; /* 12 pt at 78% */
+  line-height: 1.1;
+}
+.grid td {
+  padding: 0 1px;
+  vertical-align: middle;
+  white-space: nowrap;
+  overflow: visible;
+}
+/* Like an Excel cell: text runs over empty neighbours; centred text overflows both ways. */
+.cell {
+  display: flex;
+}
+.cell[data-align='center'] {
+  justify-content: center;
+}
+.cell[data-align='right'] {
+  justify-content: flex-end;
+}
+.cell > span {
+  flex: none;
+}
+.cell[data-clip] {
+  overflow: hidden;
+}
+.wrap {
+  white-space: pre-line;
+}
+.km {
+  font-family: 'Khmer MEF2', 'Khmer OS Muol Light', 'GS Moul', 'Times New Roman', serif;
+  font-weight: 400;
+}
+.title {
+  text-decoration: underline;
+}
+.grid td:has(> .anchor) {
+  vertical-align: top;
+}
+.anchor {
+  position: relative;
+  height: 0;
+}
+.stamp {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: none;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 0;
+  }
+  .page {
+    padding: 0;
+    background: #fff;
+  }
+  .toolbar {
+    display: none;
+  }
+  .sheet {
+    margin: 0;
+    box-shadow: none;
+  }
+}

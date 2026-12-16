@@ -26,6 +26,8 @@ import { accountingRouter } from './modules/accounting/router';
 import { staffRouter } from './modules/staff/router';
 import { settingsRouter } from './modules/settings/router';
 import { followUpsRouter } from './modules/followups/router';
+import { driversRouter } from './modules/drivers/router';
+import { deliveriesRouter } from './modules/drivers/deliveries';
 import { documentsRouter } from './modules/documents/router';
 import { operationsRouter } from './modules/operations/router';
 import { quotationsRouter } from './modules/quotations/router';
@@ -106,6 +108,8 @@ export function createApp(): Express {
   v1.use('/staff', staffRouter);
   v1.use('/settings', settingsRouter);
   v1.use('/follow-ups', followUpsRouter);
+  v1.use('/drivers', driversRouter);
+  v1.use('/deliveries', deliveriesRouter);
   v1.use('/documents', documentsRouter);
   v1.use('/operations', operationsRouter);
   v1.use('/quotations', quotationsRouter);

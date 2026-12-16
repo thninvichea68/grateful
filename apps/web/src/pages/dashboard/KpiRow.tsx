@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { KpiResponse } from '@gs/shared';
+import { useAuth } from '../../auth/AuthProvider';
 import s from './KpiRow.module.css';
 
 const svg = (children: ReactNode, size = 18, width = 1.8) => (
@@ -91,14 +92,35 @@ function Card({
 /**
  * Shipping Plans filtered to clearance Pending / In progress (as the KPI counts them), in the
  * KPI's month when it covers one month, else every month (the plans list has no year range).
+ * Plans open as Import or Export, so it goes to the tab holding the waiting shipments:
+ * Import while any import waits, else Export (opening Import for export-only ones showed none).
  */
-function pendingQuery(period: KpiResponse['period']) {
+function pendingQuery(k: KpiResponse) {
+  const { period } = k;
   const month = period.from.slice(0, 7);
   const q = new URLSearchParams({
+    direction: k.clearancePending > k.clearancePendingExports ? 'IMPORT' : 'EXPORT',
     month: month === period.to.slice(0, 7) ? month : 'all',
     f: JSON.stringify({ clearanceStatus: ['PENDING', 'IN_PROGRESS'] }),
   });
   return q.toString();
+}
+
+/**
+ * Follow Up's "Waiting for Customs Clearance" table (imports and exports together), in the
+ * KPI's month when it covers one month, else every month.
+ */
+function followUpPending(period: KpiResponse['period']) {
+  const month = period.from.slice(0, 7);
+  return `/followup?clearance=${month === period.to.slice(0, 7) ? month : 'all'}`;
+}
+
+/** "3 imports, 2 exports" waiting, for the pending pill's tooltip. */
+function pendingSplit(k: KpiResponse) {
+  const exp = k.clearancePendingExports;
+  const imp = k.clearancePending - exp;
+  const part = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
+  return [imp && part(imp, 'import'), exp && part(exp, 'export')].filter(Boolean).join(', ');
 }
 
 export function KpiRow({
@@ -110,6 +132,7 @@ export function KpiRow({
   fullYear?: boolean;
 }) {
   const navigate = useNavigate();
+  const { can } = useAuth();
   const toPlans = (q: string) => navigate(`/plans?${q}`);
 
   return (
@@ -145,8 +168,13 @@ export function KpiRow({
             <button
               type="button"
               className={s.pending}
-              onClick={() => toPlans(pendingQuery(k.period))}
-              title="Open the shipments still waiting for customs clearance"
+              onClick={() =>
+                // Follow Up lists them all; without access to it, Shipping Plans.
+                can('followups:read')
+                  ? navigate(followUpPending(k.period))
+                  : toPlans(pendingQuery(k))
+              }
+              title={`Waiting for customs clearance: ${pendingSplit(k)}`}
             >
               {ICONS.clock}
               <b>{k.clearancePending.toLocaleString()}</b> pending

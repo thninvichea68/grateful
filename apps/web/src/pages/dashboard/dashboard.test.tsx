@@ -15,6 +15,12 @@ vi.mock('recharts', async (orig) => ({
   ResponsiveContainer: () => null,
 }));
 
+// Who may open Follow Up decides where the pending badge goes.
+const auth = { followUps: true };
+vi.mock('../../auth/AuthProvider', () => ({
+  useAuth: () => ({ can: (p: string) => p !== 'followups:read' || auth.followUps }),
+}));
+
 const { PortCard, KpiRow } = await import('./OverviewCards');
 
 describe('dashboard helpers', () => {
@@ -83,6 +89,7 @@ describe('KpiRow', () => {
       exports: 11,
       cleared: 2,
       clearancePending: 17,
+      clearancePendingExports: 0,
       exceptions: 1,
       previous: { total: 21, imports: 6, exports: 14, cleared: 18 },
     };
@@ -96,18 +103,19 @@ describe('KpiRow', () => {
     expect(screen.getByRole('button', { name: /17 pending/ })).toBeInTheDocument();
     expect(screen.queryByText(/vs last|%|not enough data/)).not.toBeInTheDocument();
   });
-  it('links the pending count to those shipments on Shipping Plans', async () => {
-    const k: KpiResponse = {
-      period: { from: '2026-10-01', to: '2026-10-31' },
-      previousPeriod: { from: '2026-09-01', to: '2026-09-30' },
-      total: 20,
-      imports: 9,
-      exports: 11,
-      cleared: 18,
-      clearancePending: 2,
-      exceptions: 0,
-      previous: { total: 0, imports: 0, exports: 0, cleared: 0 },
-    };
+  const pendingK: KpiResponse = {
+    period: { from: '2026-10-01', to: '2026-10-31' },
+    previousPeriod: { from: '2026-09-01', to: '2026-09-30' },
+    total: 20,
+    imports: 9,
+    exports: 11,
+    cleared: 18,
+    clearancePending: 2,
+    clearancePendingExports: 2,
+    exceptions: 0,
+    previous: { total: 0, imports: 0, exports: 0, cleared: 0 },
+  };
+  const clickPending = async () => {
     let url = '';
     function Where() {
       const l = useLocation();
@@ -116,13 +124,26 @@ describe('KpiRow', () => {
     }
     render(
       <MemoryRouter>
-        <KpiRow k={k} />
+        <KpiRow k={pendingK} />
         <Where />
       </MemoryRouter>,
     );
     await userEvent.click(screen.getByRole('button', { name: /2 pending/ }));
-    const u = new URL(url, 'http://x');
+    return new URL(url, 'http://x');
+  };
+  it('links the pending count to Follow Up, in the KPI month', async () => {
+    auth.followUps = true;
+    const u = await clickPending();
+    expect(u.pathname).toBe('/followup');
+    expect(u.searchParams.get('clearance')).toBe('2026-10');
+  });
+  it('without Follow Up, links the pending count to those shipments on Shipping Plans', async () => {
+    auth.followUps = false;
+    const u = await clickPending();
+    auth.followUps = true;
     expect(u.pathname).toBe('/plans');
+    // Both waiting are exports, so it opens Export Plans (Import showed an empty list).
+    expect(u.searchParams.get('direction')).toBe('EXPORT');
     expect(u.searchParams.get('month')).toBe('2026-10');
     expect(JSON.parse(u.searchParams.get('f')!)).toEqual({
       clearanceStatus: ['PENDING', 'IN_PROGRESS'],
@@ -137,6 +158,7 @@ describe('KpiRow', () => {
       exports: 249,
       cleared: 452,
       clearancePending: 8,
+      clearancePendingExports: 0,
       exceptions: 0,
       previous: { total: 3, imports: 3, exports: 0, cleared: 3 },
     };

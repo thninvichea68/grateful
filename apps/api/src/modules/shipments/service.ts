@@ -1,3 +1,9 @@
+import {
+  deliveryDriversSql,
+  deliveryPlatesSql,
+  deliveryStateSql,
+  deliverySummarySql,
+} from '../../db/deliveryState';
 import { and, asc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import {
   hasPermission,
@@ -121,7 +127,7 @@ const listSelect = (extra: SQL = sql``) => sql`
          coalesce(ct.items, '[]'::json) AS containers, coalesce(dc.items, '[]'::json) AS declarations,
          json_build_object('pcs', tot.pcs::text, 'ctns', tot.ctns::text, 'cbm', coalesce(s.cbm, tot.cbm)::text, 'netWeightKg', tot.nw::text,
                            'grossWeightKg', tot.gw::text, 'fob', tot.fob::text) AS totals,
-         fl.first_line AS "firstLine"
+         fl.first_line AS "firstLine", ${deliverySummarySql} AS delivery
          ${extra}
   FROM shipments s
   JOIN clients c ON c.id = s.client_id
@@ -252,6 +258,10 @@ const PLAN_COLUMNS: FilterColumns = {
   atd: date('s.atd'),
   arriveFty: date('s.arrive_fty'),
   status: text('s.status::text'),
+  // Driver Management: where the delivery stands, and who drives it.
+  delivery: { value: deliveryStateSql },
+  driver: { many: deliveryDriversSql },
+  truckPlate: { many: deliveryPlatesSql },
 };
 
 /** The ids query's FROM: what the header-filter columns read. */
@@ -422,6 +432,7 @@ export async function getShipment(id: string): Promise<ShipmentDetail> {
     material: r.material,
     incoterm: r.incoterm as Incoterm | null,
     bookingNo: r.bookingNo,
+    soNo: r.soNo,
     hblNo: r.hblNo,
     hblDate: r.hblDate,
     vesselName: r.vesselName,

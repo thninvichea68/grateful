@@ -25,14 +25,27 @@
   outline-offset: -2px;
 }
 /* The open / closed arrow (part of the head, which takes the click). */
+/* The fold control reads Show / Hide beside its chevron, not just an arrow. */
 .toggle {
-  display: grid;
-  place-items: center;
-  width: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   height: 28px;
+  padding: 0 6px 0 8px;
   flex-shrink: 0;
   border-radius: 8px;
   color: var(--text-secondary);
+  background: var(--bg-subtle);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+.impHead:hover .toggle {
+  color: var(--text-primary);
+  background: var(--border-subtle);
 }
 .toggle svg {
   transform: rotate(-90deg);

@@ -1,7 +1,9 @@
+/* Client Details: hero card (identity, actions, key numbers), then details (2/3) beside
+   remarks, attachments and stamps (1/3), then suppliers and consignees full width. */
 .layout {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr);
-  gap: 18px;
+  grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr);
+  gap: 20px;
   align-items: start;
 }
 @media (max-width: 1100px) {
@@ -9,27 +11,58 @@
     grid-template-columns: 1fr;
   }
 }
-/* Left (2/3): details. Right (1/3): remarks. Below, full width: suppliers, consignees. */
 .column {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 20px;
   min-width: 0;
 }
 .parties {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  margin-top: 18px;
+  gap: 20px;
+  margin-top: 20px;
 }
-/* Header: back · name + status / code · country · since, then links and actions on the right. */
+
+/* ── Hero ─────────────────────────────────────────────────────────────── */
+.hero {
+  margin-bottom: 20px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  overflow: hidden;
+}
 .head {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 12px 16px;
+  gap: 14px 20px;
   flex-wrap: wrap;
-  margin-bottom: 16px;
+  padding: 20px 24px;
+}
+.identity {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+/* The client's code as a monogram. */
+.avatar {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 52px;
+  height: 52px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent-primary) 12%, var(--bg-surface));
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 28%, transparent);
+  color: color-mix(in srgb, var(--accent-primary) 70%, var(--text-primary));
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+}
+.titleBlock {
+  min-width: 0;
 }
 .titleRow {
   display: flex;
@@ -40,17 +73,41 @@
 }
 .title {
   margin: 0;
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 600;
-  letter-spacing: -0.6px;
+  letter-spacing: -0.5px;
   line-height: 1.2;
   color: var(--text-primary);
 }
 .sub {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 6px;
   font-size: 13px;
   color: var(--text-secondary);
-  margin-top: 3px;
+}
+.code {
+  padding: 1px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-surface-elevated);
+  font-size: 12px;
   font-weight: 600;
+  letter-spacing: 0.4px;
+  color: var(--text-secondary);
+}
+.subItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.subDot {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
 }
 .actions {
   display: flex;
@@ -69,77 +126,17 @@
 .menuDanger small {
   color: var(--status-exception-fg) !important;
 }
-.stats {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  margin-bottom: 18px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  overflow: hidden;
-}
-@media (max-width: 760px) {
-  .stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-/* One segment of the strip, divided from the next by a line. */
-.stat {
-  padding: 10px 18px;
-  border-left: 1px solid var(--border-subtle);
-  color: inherit;
-  text-decoration: none;
-}
-.stat:first-child {
-  border-left: 0;
-}
-.statLink {
-  transition: background 0.15s;
-}
-.statLink:hover {
-  background: var(--bg-subtle);
-}
-.statLink:hover .statLabel {
-  color: var(--accent-primary);
-}
-.statLink:focus-visible {
-  outline: 2px solid var(--accent-primary);
-  outline-offset: -2px;
-}
-.statLabel {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-tertiary);
-}
-/* Imports / Exports: a chevron that nudges right on hover. */
-.statArrow {
-  transition: transform 0.15s;
-}
-.statLink:hover .statArrow {
-  transform: translateX(2px);
-}
-.statValue {
-  font-size: 19px;
-  font-weight: 600;
-  letter-spacing: -0.4px;
-  color: var(--text-primary);
-  margin-top: 2px;
-  font-variant-numeric: tabular-nums;
-}
 /* Header links: Shipping Plans, CDC master list (button height, beside Edit client). */
 .quickLink {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   height: 34px;
   padding: 0 12px;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
   background: var(--bg-surface);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--text-secondary);
   text-decoration: none;
@@ -161,55 +158,145 @@ a.quickLink:hover {
   background: var(--bg-subtle);
   font-size: 11px;
 }
-/* Details card: Company | Contact & billing, then Address full width. */
-.groups {
+
+/* Key numbers along the bottom of the hero, divided by lines. */
+.stats {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px 28px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface-elevated);
 }
 @media (max-width: 760px) {
-  .groups {
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.stat {
+  padding: 14px 24px;
+  border-left: 1px solid var(--border-subtle);
+  color: inherit;
+  text-decoration: none;
+}
+.stat:first-child {
+  border-left: 0;
+}
+.statLink {
+  transition: background 0.15s;
+}
+.statLink:hover {
+  background: var(--bg-surface);
+}
+.statLink:hover .statLabel {
+  color: var(--accent-primary);
+}
+.statLink:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+}
+.statLabel {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+/* Imports / Exports: a chevron that nudges right on hover. */
+.statArrow {
+  transition: transform 0.15s;
+}
+.statLink:hover .statArrow {
+  transform: translateX(2px);
+}
+.statValue {
+  margin-top: 4px;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.5px;
+  line-height: 1.15;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Details card: one row per topic, its name left, fields in a grid right ── */
+.section {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 8px 24px;
+  padding: 18px 0;
+  border-top: 1px solid var(--border-subtle);
+}
+.section:last-child {
+  padding-bottom: 2px;
+}
+@media (max-width: 760px) {
+  .section {
     grid-template-columns: 1fr;
   }
 }
-.group {
+.sectionTitle {
+  margin: 1px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px 24px;
+  margin: 0;
+}
+.fieldsTwo {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (max-width: 900px) {
+  .fields,
+  .fieldsTwo {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 560px) {
+  .fields,
+  .fieldsTwo {
+    grid-template-columns: 1fr;
+  }
+}
+.fields > div {
   min-width: 0;
 }
-.groupWide {
+.fieldWide {
+  grid-column: span 2;
+}
+.fieldFull {
   grid-column: 1 / -1;
-  padding-top: 18px;
-  border-top: 1px solid var(--border-subtle);
 }
-.groupTitle {
-  margin: 0 0 10px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.6px;
-  text-transform: uppercase;
+@media (max-width: 560px) {
+  .fieldWide {
+    grid-column: auto;
+  }
+}
+.fields dt {
+  margin-bottom: 4px;
+  font-size: 12px;
   color: var(--text-tertiary);
 }
-.facts {
-  display: grid;
-  grid-template-columns: 92px minmax(0, 1fr);
-  gap: 9px 14px;
+.fields dd {
   margin: 0;
-  font-size: 13px;
-}
-.facts dt {
-  color: var(--text-tertiary);
+  font-size: 13.5px;
   font-weight: 600;
-}
-.facts dd {
-  margin: 0;
+  line-height: 1.45;
   color: var(--text-primary);
-  font-weight: 600;
   overflow-wrap: anywhere;
+}
+.address {
+  white-space: pre-line;
+  line-height: 1.55 !important;
 }
 .mono {
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.2px;
+  letter-spacing: 0.3px;
 }
 .unit {
+  font-weight: 400;
   color: var(--text-tertiary);
 }
 .link {
@@ -221,41 +308,8 @@ a.quickLink:hover {
   text-decoration: underline;
 }
 .empty {
+  font-weight: 400;
   color: var(--text-tertiary);
-  font-weight: 600;
-}
-/* English and Khmer address, side by side. */
-.addresses {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-@media (max-width: 900px) {
-  .addresses {
-    grid-template-columns: 1fr;
-  }
-}
-.addressBox {
-  padding: 10px 14px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  background: var(--bg-surface-elevated);
-}
-.addressLang {
-  display: block;
-  margin-bottom: 4px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-tertiary);
-}
-.addressBox p {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.5;
-  color: var(--text-primary);
-  white-space: pre-line;
-  overflow-wrap: anywhere;
 }
 .list {
   display: flex;

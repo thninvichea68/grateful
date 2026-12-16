@@ -14,6 +14,7 @@ import { parse } from '../../lib/validate';
 import * as svc from './service';
 import * as notes from './notes';
 import * as parties from './parties';
+import { stampsRouter } from './stamps';
 import {
   allowedClients,
   assertClientAllowed,
@@ -26,6 +27,8 @@ const consigneeParams = idParam.extend({ consigneeId: z.string().uuid('Invalid c
 const noteParams = idParam.extend({ noteId: z.string().uuid('Invalid note id') });
 export const clientsRouter = Router();
 clientsRouter.use(requireAuth);
+// A client's stamps (/:id/stamps, /stamps/:stampId…), before the /:id routes.
+clientsRouter.use(stampsRouter);
 
 clientsRouter.get('/', requirePermission('clients:read'), async (req, res) => {
   const q = parse(clientListQuerySchema, req.query);

@@ -4,6 +4,14 @@ import { sql } from 'drizzle-orm';
 import { db } from '../../db/client';
 import { queryRows } from '../../lib/listing';
 import { badRequest, notFound } from '../../lib/errors';
+import {
+  invPlStampMm,
+  type InvPlData,
+  type InvPlInvoice,
+  type InvPlLine,
+  type InvPlTotals,
+} from '@gs/shared';
+import { stampChoices } from '../clients/stamps';
 
 /**
  * Export "INV + PL" workbook, laid out like JR's own file (e.g. INV+PL-TO LA-USA-1X40'HQ-CH-
@@ -13,6 +21,7 @@ import { badRequest, notFound } from '../../lib/errors';
  */
 
 interface Head {
+  clientId: string;
   reference: string;
   direction: 'IMPORT' | 'EXPORT';
   transportMode: string;
@@ -75,7 +84,7 @@ async function load(shipmentId: string): Promise<{ head: Head; lines: Line[] }> 
   const [head] = await queryRows<Head>(
     db,
     sql`
-    SELECT s.reference, s.direction, s.transport_mode AS "transportMode", to_char(s.etd, 'YYYY-MM-DD') AS etd,
+    SELECT s.client_id AS "clientId", s.reference, s.direction, s.transport_mode AS "transportMode", to_char(s.etd, 'YYYY-MM-DD') AS etd,
            p.name AS "portName", p.code AS "portCode",
            s.destination_country_iso2 AS "countryIso2", co.name AS "countryName",
            cn.name AS "consigneeName", cn.address AS "consigneeAddress",
@@ -121,25 +130,52 @@ function route(h: Head): string {
   return `FROM ${port} KINGDOM OF CAMBODIA${via}${to ? ` TO ${to}` : ''}`;
 }
 
-/** Workbook + a file name like "INV+PL-TO USA-1X40'HQ-JRA26057-ETD 27-SEP.xlsx". */
-export async function buildInvoicePackingList(
-  shipmentId: string,
-): Promise<{ buffer: Buffer; fileName: string }> {
-  const { head, lines } = await load(shipmentId);
-  if (!lines.length)
-    throw badRequest('Add the cargo invoices and their lines first (Cargo, Pricing & FOB).');
+/** A client stamp to print under each "SIGNATURE". */
+export interface InvPlStamp {
+  buffer: Buffer;
+  extension: 'png' | 'jpeg';
+  width: number;
+  height: number;
+}
 
+/** The lines of each cargo invoice, in sheet order. */
+function byInvoice(lines: Line[]): Line[][] {
   const invoices = new Map<string, Line[]>();
   for (const l of lines) invoices.set(l.invoiceId, [...(invoices.get(l.invoiceId) ?? []), l]);
+  return [...invoices.values()];
+}
 
-  const wb = new ExcelJS.Workbook();
-  wb.creator = 'Grateful Solutions Logistics Command Center';
-  const breaks: number[] = [];
-  for (const invLines of invoices.values()) breaks.push(addSheet(wb, head, invLines));
+/** Lines in a row under the same description share one heading. */
+function groupLines(inv: Line[]): { description: string; lines: Line[] }[] {
+  const groups: { description: string; lines: Line[] }[] = [];
+  for (const l of inv) {
+    const d = (l.description || l.invoiceDescription || '').trim();
+    const last = groups[groups.length - 1];
+    if (last && last.description === d) last.lines.push(l);
+    else groups.push({ description: d, lines: [l] });
+  }
+  return groups;
+}
 
-  let buffer = Buffer.from(await wb.xlsx.writeBuffer());
-  buffer = await addColumnBreaks(buffer, breaks.length);
+const htsOf = (inv: Line[]) =>
+  [...new Set(inv.map((l) => (l.htsCode ?? '').trim()).filter(Boolean))].join(', ');
 
+/** Rounded so float noise (7.6259999…) never reaches the sheet; quantities carry 3 decimals. */
+function totalsOf(inv: Line[]): InvPlTotals {
+  const sum = (k: keyof Line) =>
+    Math.round(inv.reduce((s, l) => s + n(l[k] as string), 0) * 1000) / 1000;
+  return {
+    pcs: sum('pcs'),
+    ctns: sum('ctns'),
+    nw: sum('nw'),
+    gw: sum('gw'),
+    cbm: sum('cbm'),
+    amount: Math.round(sum('amount') * 100) / 100,
+  };
+}
+
+/** "INV+PL-TO USA-1X40'HQ-JRA26057-ETD 27-SEP" (no extension). */
+function fileBase(head: Head, lines: Line[]): string {
   const sizes = new Map<string, number>();
   for (const c of head.containers) {
     const s = (c.size ?? '').replace(/^(\d+)/, "$1'");
@@ -159,22 +195,146 @@ export async function buildInvoicePackingList(
     [...new Set(lines.map((l) => l.invoiceNo))].join(','),
     etd && `ETD ${etd}`,
   ].filter(Boolean);
-  const fileName = `${parts.join('-').replace(/[\\/:*?"<>|]+/g, ' ')}.xlsx`;
-  return { buffer, fileName };
+  return parts.join('-').replace(/[\\/:*?"<>|]+/g, ' ');
 }
 
-/** Lays out one invoice on its own sheet; returns the last row used. */
-function addSheet(wb: ExcelJS.Workbook, h: Head, inv: Line[]): number {
+/** The consignee's address on at most three lines, as the letterhead prints it. */
+function addressLines(address: string | null): string[] {
+  const addr = (address ?? '')
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return addr.length > 3 ? [...addr.slice(0, 2), addr.slice(2).join(', ')] : addr;
+}
+
+async function loadWithLines(shipmentId: string) {
+  const loaded = await load(shipmentId);
+  if (!loaded.lines.length)
+    throw badRequest('Add the cargo invoices and their lines first (Cargo, Pricing & FOB).');
+  return loaded;
+}
+
+/** The export INV + PL as data, for the PDF page (Shipping Plans → Export INV + PL → PDF). */
+export async function invoicePackingListData(shipmentId: string): Promise<InvPlData> {
+  const { head, lines } = await loadWithLines(shipmentId);
+  const line = (l: Line): InvPlLine => ({
+    poNo: l.poNo,
+    styleNo: l.styleNo,
+    pcs: n(l.pcs),
+    ctns: n(l.ctns),
+    nw: n(l.nw),
+    gw: n(l.gw),
+    cbm: n(l.cbm),
+    price: n(l.price),
+    amount: n(l.amount),
+  });
+  const invoices: InvPlInvoice[] = byInvoice(lines).map((inv) => ({
+    invoiceNo: inv[0]!.invoiceNo,
+    invoiceDate: inv[0]!.invoiceDate,
+    groups: groupLines(inv).map((g) => ({ description: g.description, lines: g.lines.map(line) })),
+    hts: htsOf(inv),
+    totals: totalsOf(inv),
+  }));
+  return {
+    shipmentId,
+    reference: head.reference,
+    fileName: fileBase(head, lines),
+    company: head.legalName ?? head.clientName,
+    companyKm: head.legalNameKm,
+    address: head.clientAddress,
+    phone: head.contactPhone,
+    contactName: head.contactName,
+    consigneeName: head.consigneeName,
+    consigneeAddressLines: addressLines(head.consigneeAddress),
+    mode: MODE[head.transportMode] ?? head.transportMode,
+    route: route(head),
+    etd: head.etd,
+    cdcNo: head.cdcNo,
+    cdcIssueDate: head.cdcIssueDate,
+    invoices,
+    stamps: await stampChoices(head.clientId),
+  };
+}
+
+/** Workbook + a file name like "INV+PL-TO USA-1X40'HQ-JRA26057-ETD 27-SEP.xlsx". */
+export async function buildInvoicePackingList(
+  shipmentId: string,
+  stamp?: InvPlStamp | null,
+): Promise<{ buffer: Buffer; fileName: string }> {
+  const { head, lines } = await loadWithLines(shipmentId);
+
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'Grateful Solutions Logistics Command Center';
+  const imageId = stamp
+    ? wb.addImage({ buffer: stamp.buffer as unknown as ExcelJS.Buffer, extension: stamp.extension })
+    : null;
+  const breaks: number[] = [];
+  for (const invLines of byInvoice(lines)) {
+    const ws = wb.addWorksheet(invLines[0]!.invoiceNo.slice(0, 31));
+    const f = addSheet(ws, head, invLines);
+    if (stamp && imageId !== null) {
+      placeStamp(ws, imageId, stamp, f, 'G');
+      placeStamp(ws, imageId, stamp, f, 'P');
+    }
+    breaks.push(f + 11);
+  }
+
+  let buffer = Buffer.from(await wb.xlsx.writeBuffer());
+  buffer = await addColumnBreaks(buffer, breaks.length);
+  return { buffer, fileName: `${fileBase(head, lines)}.xlsx` };
+}
+
+/** Pixel widths of columns A–R; rows below the letterhead are all 15 pt (20 px). */
+const COL_PX = WIDTHS.map((w) => Math.round(w * 7 + 5));
+const ROW_PX = 20;
+/**
+ * Print scale (%): the packing list (I–R, the wider half) must fit one A4 page width; at 78%
+ * Excel pushed its CBM column onto a third page.
+ */
+const PRINT_SCALE = 74;
+/** 1 mm on paper is this many sheet pixels. */
+const PX_PER_MM = 96 / 25.4 / (PRINT_SCALE / 100);
+
+/**
+ * The stamp in the blank rows between "SIGNATURE" (row f + 1) and the contact name (row
+ * f + 11), centred on the signature column (G for the invoice, P for the packing list), the
+ * same size on paper as on the PDF.
+ */
+function placeStamp(
+  ws: ExcelJS.Worksheet,
+  imageId: number,
+  stamp: InvPlStamp,
+  f: number,
+  column: 'G' | 'P',
+) {
+  const mm = invPlStampMm({ widthPx: stamp.width, heightPx: stamp.height });
+  const width = Math.round(mm.width * PX_PER_MM);
+  const height = Math.round(mm.height * PX_PER_MM);
+  const ci = column.charCodeAt(0) - 65;
+  let x = COL_PX.slice(0, ci).reduce((a, b) => a + b, 0) + COL_PX[ci]! / 2 - width / 2;
+  let col = 0;
+  while (col < COL_PX.length - 1 && x >= COL_PX[col]!) x -= COL_PX[col++]!;
+  // Rows f + 2 … f + 10 (0-based from f + 1): 9 rows of space.
+  const space = 9 * ROW_PX;
+  const top = Math.max(0, (space - height) / 2);
+  ws.addImage(imageId, {
+    tl: { col: col + x / COL_PX[col]!, row: f + 1 + top / ROW_PX } as ExcelJS.Anchor,
+    ext: { width, height },
+    editAs: 'oneCell',
+  });
+}
+
+/** Lays out one invoice on its own sheet; returns the row of the signature block (f). */
+function addSheet(ws: ExcelJS.Worksheet, h: Head, inv: Line[]): number {
   const first = inv[0]!;
-  const ws = wb.addWorksheet(first.invoiceNo.slice(0, 31), {
-    views: [{ showGridLines: false }],
-    pageSetup: {
-      paperSize: 9, // A4
-      orientation: 'portrait',
-      // A fixed scale (not "fit to page", which would ignore the page break after column H).
-      scale: 78,
-      margins: { left: 0.4, right: 0.3, top: 0.5, bottom: 0.5, header: 0.3, footer: 0.3 },
-    },
+  // Opens in Page Break Preview: page 1 = INVOICE (A–H), page 2 = PACKING LIST (I–R).
+  ws.views = [{ style: 'pageBreakPreview', zoomScale: 70, showGridLines: false }];
+  Object.assign(ws.pageSetup, {
+    paperSize: 9, // A4
+    orientation: 'portrait',
+    // A fixed scale (not "fit to page", which would ignore the page break after column H).
+    scale: PRINT_SCALE,
+    margins: { left: 0.4, right: 0.3, top: 0.5, bottom: 0.5, header: 0.3, footer: 0.3 },
   });
   ws.properties.defaultRowHeight = 15;
   WIDTHS.forEach((w, i) => (ws.getColumn(i + 1).width = w));
@@ -233,12 +393,7 @@ function addSheet(wb: ExcelJS.Workbook, h: Head, inv: Line[]): number {
     put(`${c('B')}7`, (h.consigneeName ?? '').toUpperCase(), { h: 'left' });
     put(`${c('G')}7`, 'Date:', { h: 'right' });
     put(`${c('H')}7`, xlDate(first.invoiceDate), { h: 'center', fmt: FMT.invDate });
-    const addr = (h.consigneeAddress ?? '')
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const addrLines = addr.length > 3 ? [...addr.slice(0, 2), addr.slice(2).join(', ')] : addr;
-    addrLines.forEach((t, i) => put(`${c('B')}${8 + i}`, t, { h: 'left' }));
+    addressLines(h.consigneeAddress).forEach((t, i) => put(`${c('B')}${8 + i}`, t, { h: 'left' }));
     put(`${c('A')}12`, 'BY:');
     put(`${c('B')}12`, MODE[h.transportMode] ?? h.transportMode);
     put(`${c('B')}13`, route(h));
@@ -293,14 +448,7 @@ function addSheet(wb: ExcelJS.Workbook, h: Head, inv: Line[]): number {
     put(`${c('A')}19`, 'COMMERCIAL', { font: { size: 10 }, h: 'center' });
     put(`${c('A')}20`, 'INVOICE', { font: { size: 10 }, h: 'center' });
   });
-  const groups: { description: string; lines: Line[] }[] = [];
-  for (const l of inv) {
-    const d = (l.description || l.invoiceDescription || '').trim();
-    const last = groups[groups.length - 1];
-    if (last && last.description === d) last.lines.push(l);
-    else groups.push({ description: d, lines: [l] });
-  }
-  groups.forEach((g, gi) => {
+  groupLines(inv).forEach((g, gi) => {
     both((_s, c) =>
       put(`${c('B')}${r}`, g.description.toUpperCase(), { font: { bold: true }, h: 'left' }),
     );
@@ -328,7 +476,7 @@ function addSheet(wb: ExcelJS.Workbook, h: Head, inv: Line[]): number {
       r++;
     }
   });
-  const hts = [...new Set(inv.map((l) => (l.htsCode ?? '').trim()).filter(Boolean))].join(', ');
+  const hts = htsOf(inv);
   if (hts)
     both((_s, c) => {
       put(`${c('B')}${r}`, 'HTS CODE:', { font: { bold: true }, h: 'center' });
@@ -339,15 +487,14 @@ function addSheet(wb: ExcelJS.Workbook, h: Head, inv: Line[]): number {
   // ---- Totals (two rows, like rows 41–42 of the original) ----
   const t = Math.max(41, lastContent + 2);
   for (let row = 17; row < t; row++) frame(row);
-  // Rounded so float noise (7.6259999…) never reaches the sheet; quantities carry 3 decimals.
-  const sum = (k: keyof Line) =>
-    Math.round(inv.reduce((s, l) => s + n(l[k] as string), 0) * 1000) / 1000;
+  const tot = totalsOf(inv);
+  const sum = (k: keyof InvPlTotals) => tot[k];
   ws.mergeCells(`B${t}:E${t + 1}`);
   ws.mergeCells(`J${t}:M${t + 1}`);
   const bold = { font: { bold: true }, h: 'center' as const };
   put(`B${t}`, 'TOTAL', bold);
   put(`F${t}`, sum('pcs'), { ...bold, fmt: FMT.pcs });
-  put(`H${t}`, Math.round(sum('amount') * 100) / 100, { ...bold, fmt: '#,##0.00' });
+  put(`H${t}`, sum('amount'), { ...bold, fmt: '#,##0.00' });
   put(`F${t + 1}`, 'PCS', bold);
   put(`H${t + 1}`, 'USD', bold);
   put(`J${t}`, 'TOTAL', bold);
@@ -388,7 +535,7 @@ function addSheet(wb: ExcelJS.Workbook, h: Head, inv: Line[]): number {
   put(`B${f + 5}`, sum('gw'), { h: 'left', fmt: FMT.kgsTotal });
 
   ws.pageSetup.printArea = `A1:R${f + 11}`;
-  return f + 11;
+  return f;
 }
 
 /**

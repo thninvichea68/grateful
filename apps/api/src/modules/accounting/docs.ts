@@ -58,6 +58,7 @@ import { issueDateFor } from '../../lib/issueDate';
 import { insertLedger, rateOn, recompute, vatRateOn } from './ledger';
 import {
   assignNumbers,
+  LEDGER_NUMBER_COL,
   lockNumbering,
   numberEligible,
   periodDate,
@@ -1190,6 +1191,114 @@ export async function voidDoc(
   });
 }
 
+/**
+ * Restore a cancelled tax invoice, DIS or debit note: it goes back to what it was before it
+ * was cancelled (issued, or a draft) with its own number. A shipment's document goes back
+ * into its Monthly Ledger entry, which gives up the number it took meanwhile; refused while
+ * the shipment has another live document of that type. The runs are then put back in order.
+ */
+export async function restoreDoc(
+  type: IssueDatedType,
+  id: string,
+  reason: string,
+  req: Request,
+): Promise<void> {
+  const cfg = CONFIG[type];
+  const label = BILLING_LABEL[type].toLowerCase();
+  await db.transaction(async (tx) => {
+    const doc = await lockDoc(tx, type, id);
+    if (doc.status !== 'VOID') throw conflict(`Only a cancelled ${label} can be restored`);
+    const number = String(doc[cfg.numberCol!] ?? '');
+    if (!number) throw businessRule(`This ${label} has no number to restore`);
+    // Its status before it was cancelled, from the audit history (issued when unknown).
+    const [was] = await queryRows<{ status: string | null }>(
+      tx,
+      sql`SELECT before->>'status' AS status FROM audit_log
+          WHERE entity = ${cfg.sqlTable} AND entity_id = ${id} AND after->>'status' = 'VOID'
+          ORDER BY at DESC, id DESC LIMIT 1`,
+    );
+    const status = was?.status === 'DRAFT' ? 'DRAFT' : 'ISSUED';
+    const recordId = (doc.accountingRecordId as string | null) ?? null;
+
+    if (recordId) {
+      const [other] = await queryRows<{ number: string | null }>(
+        tx,
+        sql`SELECT ${sql.raw(cfg.numberSql!)} AS number FROM ${sql.raw(cfg.sqlTable)}
+            WHERE accounting_record_id = ${recordId} AND status <> 'VOID' AND id <> ${id} LIMIT 1`,
+      );
+      if (other)
+        throw conflict(
+          `The shipment already has ${label} ${other.number ?? '(draft)'}: cancel it first to restore this one`,
+        );
+      // The entry takes its old number back; the one it was given meanwhile is freed, and
+      // the runs close up below.
+      const field = LEDGER_NUMBER_COL[KIND[type]];
+      await tx.execute(sql`
+        UPDATE accounting_records SET ${sql.raw(field)} = ${number}, updated_by_id = ${req.auth!.userId}
+        WHERE id = ${recordId}`);
+    }
+
+    await tx
+      .update(cfg.table)
+      .set({ status } as never)
+      .where(eq(col(cfg.table, 'id'), id));
+    if (status === 'ISSUED') {
+      await issuedToLedger(tx, cfg, doc, req);
+      if (type === 'disbursements' && recordId)
+        await separateIfIssuedEarly(tx, recordId, String(doc.disDate), req);
+    }
+    await resequence(tx, req);
+    await audit(
+      tx,
+      {
+        action: 'UPDATE',
+        entity: cfg.sqlTable,
+        entityId: id,
+        before: { status: 'VOID' },
+        after: { status, restored: true },
+        reason,
+      },
+      req,
+    );
+  });
+}
+
+/**
+ * Leave a tax invoice, DIS or debit note off its client's month statement, or put it back.
+ * Only the statement changes: the document, its number and the Monthly Ledger stay as they are.
+ */
+export async function setStatementExcluded(
+  type: IssueDatedType,
+  id: string,
+  excluded: boolean,
+  req: Request,
+): Promise<void> {
+  const cfg = CONFIG[type];
+  await db.transaction(async (tx) => {
+    const doc = await lockDoc(tx, type, id);
+    if (doc.status === 'VOID')
+      throw conflict('A cancelled document is not on the statement already');
+    const was = doc.excludedFromStatementAt != null;
+    if (was === excluded) return;
+    await tx
+      .update(cfg.table)
+      .set({ excludedFromStatementAt: excluded ? new Date() : null } as never)
+      .where(eq(col(cfg.table, 'id'), id));
+    await audit(
+      tx,
+      {
+        action: 'UPDATE',
+        entity: cfg.sqlTable,
+        entityId: id,
+        before: { excludedFromStatement: was },
+        after: { excludedFromStatement: excluded },
+        reason: excluded ? 'Excluded from the statement' : 'Included in the statement again',
+      },
+      req,
+    );
+  });
+}
+
 /** The three documents dated from the clearance date and correctable once issued. */
 const ISSUE_DATED = ['tax-invoices', 'disbursements', 'debit-notes'] as const;
 export type IssueDatedType = (typeof ISSUE_DATED)[number];
@@ -1467,11 +1576,36 @@ export async function refreshExchangeRates(
 export async function correctIssuedDoc(
   type: IssueDatedType,
   id: string,
-  input: { number?: string | undefined; date?: string | undefined; reason: string },
+  input: {
+    number?: string | undefined;
+    date?: string | undefined;
+    reason: string;
+    /** The number belongs to another issued document of this type: exchange the two numbers. */
+    swap?: boolean | undefined;
+  },
   req: Request,
 ): Promise<void> {
   const cfg = CONFIG[type];
   const numberCol = cfg.numberCol!;
+  const ledgerCol = cfg.ledger?.numberCol;
+  const userId = req.auth!.userId;
+  /** Set a document's number, and its Monthly Ledger entry's when that still shows `from`. */
+  const renumber = async (tx: Tx, doc: Row, from: string, to: string) => {
+    await tx
+      .update(cfg.table)
+      .set({ [numberCol]: to } as never)
+      .where(eq(col(cfg.table, 'id'), doc.id as string));
+    if (ledgerCol && doc.accountingRecordId)
+      await tx
+        .update(accountingRecords)
+        .set({ [ledgerCol]: to, updatedById: userId } as never)
+        .where(
+          and(
+            eq(accountingRecords.id, doc.accountingRecordId as string),
+            eq(accountingRecords[ledgerCol], from),
+          ),
+        );
+  };
   try {
     await db.transaction(async (tx) => {
       const doc = await lockDoc(tx, type, id);
@@ -1487,21 +1621,65 @@ export async function correctIssuedDoc(
       const date = input.date || oldDate;
       if (number === oldNumber && date === oldDate)
         throw businessRule('Change the number or the date, or close without correcting');
+      const label = BILLING_LABEL[type].toLowerCase();
+
+      // A swap: the document holding the number (DIS: in the same year) gets this one's.
+      // It is parked on a placeholder first, as numbers are unique at every step.
+      let partner: Row | null = null;
+      if (input.swap && number !== oldNumber) {
+        const sameYear = type === 'disbursements' ? date.slice(0, 4) : null;
+        const [hit] = await queryRows<{ id: string }>(
+          tx,
+          sql`SELECT id FROM ${sql.raw(cfg.sqlTable)}
+              WHERE upper(${sql.raw(cfg.numberSql!)}) = ${number} AND id <> ${id}
+                ${sameYear ? sql`AND extract(year from ${sql.raw(cfg.dateSql)}) = ${Number(sameYear)}` : sql``}
+              LIMIT 1`,
+        );
+        if (!hit)
+          throw businessRule(`No other ${label} has number ${number}: nothing to swap with`);
+        partner = await lockDoc(tx, type, hit.id);
+        if (partner.status !== 'ISSUED')
+          throw conflict(
+            `${number} is on a ${partner.status === 'DRAFT' ? 'draft' : 'cancelled'} ${label}: only two issued ones can swap numbers`,
+          );
+        if (
+          type === 'disbursements' &&
+          String(partner[cfg.dateCol]).slice(0, 4) !== oldDate.slice(0, 4)
+        )
+          throw businessRule('DIS numbers run per year: only two from the same year can swap');
+        await renumber(tx, partner, number, `${number}~SWAP`);
+      }
+
       await tx
         .update(cfg.table)
         .set({ [numberCol]: number, [cfg.dateCol]: date } as never)
         .where(eq(col(cfg.table, 'id'), id));
-      const ledgerCol = cfg.ledger?.numberCol;
       if (ledgerCol && doc.accountingRecordId && number !== oldNumber)
         await tx
           .update(accountingRecords)
-          .set({ [ledgerCol]: number, updatedById: req.auth!.userId } as never)
+          .set({ [ledgerCol]: number, updatedById: userId } as never)
           .where(
             and(
               eq(accountingRecords.id, doc.accountingRecordId as string),
               eq(accountingRecords[ledgerCol], oldNumber),
             ),
           );
+
+      if (partner) {
+        await renumber(tx, partner, `${number}~SWAP`, oldNumber);
+        await audit(
+          tx,
+          {
+            action: 'UPDATE',
+            entity: cfg.sqlTable,
+            entityId: partner.id as string,
+            before: { number },
+            after: { number: oldNumber, correction: true, swappedWith: id },
+            reason: `Swapped numbers with ${oldNumber}: ${input.reason}`,
+          },
+          req,
+        );
+      }
       // A corrected date within the same year: the shipment's Monthly Ledger INV date follows
       // (it orders the numbers), and the runs are put back in date order. A typed number is
       // left as typed. (A move to another year would change the number's run: not done here.)
@@ -1547,7 +1725,12 @@ export async function correctIssuedDoc(
           entity: cfg.sqlTable,
           entityId: id,
           before: { number: oldNumber, date: oldDate },
-          after: { number, date, correction: true },
+          after: {
+            number,
+            date,
+            correction: true,
+            ...(partner ? { swappedWith: partner.id } : {}),
+          },
           reason: input.reason,
         },
         req,

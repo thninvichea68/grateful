@@ -21,11 +21,13 @@ import {
   addPairSheet,
   box,
   dateCell,
+  docCells,
   EN,
   f,
   height,
-  invoiceFileName,
+  invoiceSheetName,
   logoImage,
+  longDate,
   masthead,
   MONEY,
   MONEY3,
@@ -36,6 +38,7 @@ import {
   stamp,
   THICK,
   THIN,
+  type Value,
   workbookBlob,
 } from './invoiceExport';
 import { logoDataUrl } from './recordSummaryExport';
@@ -106,14 +109,13 @@ export function buildPackWorkbook(
         d.accountingRecordId &&
         next.accountingRecordId === d.accountingRecordId
       ) {
-        const name = `${invoiceFileName(d)} & ${invoiceFileName(next)}`;
-        const [a, b] = addPairSheet(wb, d, next, c, logo, name);
+        const [a, b] = addPairSheet(wb, d, next, c, logo, invoiceSheetName(d));
         if (d.number) totals.set(d.number, a);
         if (next.number) totals.set(next.number, b);
         i += 1;
         continue;
       }
-      const ref = addDocSheet(wb, d, c, logo, invoiceFileName(d));
+      const ref = addDocSheet(wb, d, c, logo, invoiceSheetName(d));
       if (d.number) totals.set(d.number, ref);
     }
   for (const kind of ['INVOICE', 'DEBIT_NOTE'] as const)
@@ -198,9 +200,26 @@ function statementSheet(
   r += 2;
   const first = r;
   st.lines.forEach((l, i) => {
+    // Date, numbers and REF point at the documents' own cells when they are in the workbook
+    // and hold the same (sample sheet): the tax invoice's, else the disbursement's.
+    const at = (cell: { ref: string; value: string | number } | undefined, value: Value) =>
+      cell && value !== '' && cell.value === value ? { formula: cell.ref, result: value } : value;
+    const main = docCells(wb, inv ? l.invNo || l.disNo : l.dnNo);
+    const date = at(main.date, longDate(l.date));
     // A shipment billed on its disbursement only has no tax invoice: "NON".
-    const docs = inv ? [l.invNo || 'NON', l.disNo ?? ''] : [l.dnNo ?? ''];
-    const values = [i + 1, dateCell(l.date), ...docs, l.ref ?? 'NON', ...(split ? [] : ['USD'])];
+    const docs = inv
+      ? [
+          l.invNo ? at(docCells(wb, l.invNo).number, l.invNo) : 'NON',
+          at(docCells(wb, l.disNo).number, l.disNo ?? ''),
+        ]
+      : [at(docCells(wb, l.dnNo).number, l.dnNo ?? '')];
+    const values: Value[] = [
+      i + 1,
+      typeof date === 'string' ? dateCell(l.date) : date,
+      ...docs,
+      l.ref ? at(main.bl, l.ref) : 'NON',
+      ...(split ? [] : ['USD']),
+    ];
     values.forEach((v, j) =>
       put(
         ws,

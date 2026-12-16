@@ -315,6 +315,16 @@
 .columns > :global(.cx-card) {
   margin-top: 0;
 }
+/* One column of sections stacked on its own (rows don't line up with the other column). */
+.col {
+  display: flex;
+  flex-direction: column;
+  gap: 36px;
+  min-width: 0;
+}
+.col > :global(.cx-card) {
+  margin-top: 0;
+}
 /* The shipment page sits on white, and its boxes are light gray so they stand out. */
 :global(.content):has(.page) {
   background: var(--bg-surface);
@@ -347,6 +357,26 @@
 .note {
   font-size: 12.5px;
   color: var(--text-tertiary);
+}
+
+/* Containers card: each container's fields two a row under a "Container N  ×" line. */
+.ctnrFull {
+  grid-column: 1 / -1;
+}
+.ctnrHead {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: -8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+/* A rule between containers. */
+.ctnrHead:not(:first-child) {
+  padding-top: 18px;
+  border-top: 1px solid var(--border-subtle);
 }
 
 /* "Unsaved changes" beside the badges. */

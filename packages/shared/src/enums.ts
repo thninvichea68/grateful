@@ -163,6 +163,26 @@ export const LOOKUP_TYPES = [
 ] as const;
 export type LookupType = (typeof LOOKUP_TYPES)[number];
 
+/**
+ * A driver's truck: a trailer for a container (CY), or a box truck by load (LCL / air cargo).
+ * The truck sizes match the credit note's TRUCK charge units.
+ */
+export const DRIVER_TRUCK_TYPES = [
+  'TRAILER 40FT',
+  'TRAILER 20FT',
+  'TRUCK 1.5T',
+  'TRUCK 2.5T',
+  'TRUCK 5T',
+] as const;
+export type DriverTruckType = (typeof DRIVER_TRUCK_TYPES)[number];
+export const DRIVER_TRUCK_TYPE_LABEL: Record<DriverTruckType, string> = {
+  'TRAILER 40FT': 'Trailer 40FT',
+  'TRAILER 20FT': 'Trailer 20FT',
+  'TRUCK 1.5T': 'Truck 1.5T',
+  'TRUCK 2.5T': 'Truck 2.5T',
+  'TRUCK 5T': 'Truck 5T',
+};
+
 /** Units on credit note / charge lines; always offered, plus any added to "Charge units". */
 export const DEFAULT_CHARGE_UNITS = [
   'SHIP',

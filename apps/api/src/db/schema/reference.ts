@@ -11,6 +11,7 @@ import {
   jsonb,
   doublePrecision,
   timestamp,
+  smallint,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import {
@@ -90,6 +91,12 @@ export const clients = pgTable(
     contactName: text('contact_name'),
     contactEmail: text('contact_email'),
     contactPhone: text('contact_phone'),
+    /** Who signed the client's last VGM (name, position, phone): filled in on the next one. */
+    vgmSignatoryName: text('vgm_signatory_name'),
+    vgmSignatoryPosition: text('vgm_signatory_position'),
+    vgmSignatoryPhone: text('vgm_signatory_phone'),
+    /** The stamp size last used on its VGM (% of "fits the signature box"). */
+    vgmStampScale: smallint('vgm_stamp_scale'),
     /** QIP master list (CDC) number and issue date, printed on export invoices / packing lists. */
     cdcNo: text('cdc_no'),
     cdcIssueDate: date('cdc_issue_date'),

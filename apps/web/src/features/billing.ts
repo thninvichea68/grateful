@@ -8,6 +8,7 @@ import type {
   BillingIssueResult,
   BillingOverview,
   BillingPack,
+  BillingPackType,
   OfficialReceipt,
   Paginated,
   ReceiptInput,
@@ -99,6 +100,27 @@ export function useSeparateAgency() {
     mutationFn: (recordId: string) =>
       api<{ recordId: string }>(`/accounting/ledger/${recordId}/separate-agency`, {
         method: 'POST',
+      }),
+    onSuccess: invalidate,
+  });
+}
+
+/** ⋯ → Exclude from statement / Include in statement: one document on or off the month statement. */
+export function useStatementExclusion() {
+  const invalidate = useInvalidateBilling();
+  return useMutation({
+    mutationFn: ({
+      type,
+      id,
+      excluded,
+    }: {
+      type: BillingPackType;
+      id: string;
+      excluded: boolean;
+    }) =>
+      api<{ excluded: boolean }>(`/accounting/docs/${type}/${id}/statement`, {
+        method: 'POST',
+        json: { excluded },
       }),
     onSuccess: invalidate,
   });

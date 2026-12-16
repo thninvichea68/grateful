@@ -315,6 +315,32 @@ describe('numbers on approval', () => {
     expect(await inMonth('2026-10')).toEqual(['E 34']);
   });
 
+  it('two issued DIS swap numbers in one correction, the ledger following both', async () => {
+    const s1 = await shipment(b.jr.id, 'E 40', '2026-10-07');
+    const s2 = await shipment(b.jr.id, 'E 41', '2026-10-08');
+    const d1 = await draft('disbursements', s1.recordId);
+    const d2 = await draft('disbursements', s2.recordId);
+    for (const d of [d1, d2])
+      expect((await acc('post', `/docs/disbursements/${d.id}/issue`)).status).toBe(200);
+    const body = { number: 'DIS002', reason: 'Swap number' };
+    const taken = await acc('post', `/docs/disbursements/${d1.id}/correct`, { body });
+    expect(taken.status).toBe(409);
+    const ok = await acc('post', `/docs/disbursements/${d1.id}/correct`, {
+      body: { ...body, swap: true },
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.body.number).toBe('DIS002');
+    const other = await acc('get', `/docs/disbursements/${d2.id}`);
+    expect(other.body.number).toBe('DIS001');
+    expect((await s1.row()).disNo).toBe('DIS002');
+    expect((await s2.row()).disNo).toBe('DIS001');
+    // Nothing to swap with: refused.
+    const none = await acc('post', `/docs/disbursements/${d1.id}/correct`, {
+      body: { number: 'DIS099', reason: 'Swap number', swap: true },
+    });
+    expect(none.status).toBe(422);
+  });
+
   it('documents take the ledger number, date and rate; one of each type per shipment', async () => {
     const s = await shipment(b.jr.id, 'E 7', '2026-10-09');
     const expected = {
@@ -731,6 +757,68 @@ describe('authorised correction of an issued document', () => {
         })
       ).status,
     ).toBe(409);
+  });
+});
+
+describe('restoring a cancelled document', () => {
+  it('brings it back issued with its own number, and the runs back as they were', async () => {
+    const s1 = await shipment(b.jr.id, 'E 70', '2026-10-05');
+    const s2 = await shipment(b.jr.id, 'E 71', '2026-10-07');
+    const inv1 = await draft('tax-invoices', s1.recordId);
+    const inv2 = await draft('tax-invoices', s2.recordId);
+    for (const d of [inv1, inv2])
+      expect((await acc('post', `/docs/tax-invoices/${d.id}/issue`)).status).toBe(200);
+    const before = (await doc('tax-invoices', inv2.id)).number;
+    expect(
+      (await acc('post', `/docs/tax-invoices/${inv1.id}/void`, { body: { reason: 'Wrong one' } }))
+        .status,
+    ).toBe(200);
+    expect((await ledgerRow(s1.recordId)).invNo).not.toBe(inv1.number);
+
+    // A reason is needed, and accounting write access.
+    expect((await acc('post', `/docs/tax-invoices/${inv1.id}/restore`, { body: {} })).status).toBe(
+      400,
+    );
+    expect(
+      (
+        await acc('post', `/docs/tax-invoices/${inv1.id}/restore`, {
+          body: { reason: 'Cancelled by mistake' },
+          role: 'OPERATOR',
+        })
+      ).status,
+    ).toBe(403);
+
+    const ok = await acc('post', `/docs/tax-invoices/${inv1.id}/restore`, {
+      body: { reason: 'Cancelled by mistake' },
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.body).toMatchObject({ number: inv1.number, status: 'ISSUED' });
+    expect((await ledgerRow(s1.recordId)).invNo).toBe(inv1.number);
+    expect((await doc('tax-invoices', inv2.id)).number).toBe(before);
+    // Only a cancelled one can be restored.
+    expect(
+      (
+        await acc('post', `/docs/tax-invoices/${inv1.id}/restore`, {
+          body: { reason: 'Again' },
+        })
+      ).status,
+    ).toBe(409);
+  });
+
+  it('is refused while the shipment has another live document of that type', async () => {
+    const s = await shipment(b.jr.id, 'E 72', '2026-10-07');
+    const dn = await draft('debit-notes', s.recordId);
+    expect((await acc('post', `/docs/debit-notes/${dn.id}/issue`)).status).toBe(200);
+    expect(
+      (await acc('post', `/docs/debit-notes/${dn.id}/void`, { body: { reason: 'Redo it' } }))
+        .status,
+    ).toBe(200);
+    const again = await draft('debit-notes', s.recordId);
+    const res = await acc('post', `/docs/debit-notes/${dn.id}/restore`, {
+      body: { reason: 'Cancelled by mistake' },
+    });
+    expect(res.status).toBe(409);
+    expect(res.body.error.message).toContain(`already has debit note ${again.number}`);
   });
 });
 

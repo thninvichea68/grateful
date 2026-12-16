@@ -1,4 +1,4 @@
-/* Analytics → Most Common Forwarders: summary pill, legend chips and the line chart. */
+/* Analytics → Most Common Forwarders: summary pill, legend chips and the stacked monthly bars. */
 .pill {
   padding: 4px 10px;
   border-radius: 999px;
@@ -37,8 +37,9 @@
 .legend i,
 .tip i {
   width: 10px;
-  height: 3px;
+  height: 10px;
   flex-shrink: 0;
+  border-radius: 2px;
 }
 .legend b {
   font-weight: 600;
@@ -49,12 +50,12 @@
   color: var(--text-tertiary);
 }
 .chart {
-  height: 280px;
+  height: 300px;
 }
 .tip {
   display: grid;
   gap: 6px;
-  min-width: 150px;
+  min-width: 160px;
   padding: 10px 12px;
   border: 1px solid var(--border-subtle);
   border-radius: 10px;
@@ -72,8 +73,17 @@
   align-items: center;
   gap: 8px;
 }
+.tip span[data-zero] {
+  opacity: 0.5;
+}
 .tip span b {
   margin-left: auto;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.tip .tipTotal {
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
   font-weight: 600;
   color: var(--text-primary);
 }

@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import {
   FormProvider,
   useFieldArray,
@@ -9,7 +17,7 @@ import {
   type Control,
   type FieldErrors,
 } from 'react-hook-form';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { BackLink, backRow } from '../../components/BackLink';
 import {
   CLEARANCE_STATUS_LABEL,
@@ -45,11 +53,15 @@ import { useToast } from '../../components/Toast';
 import { icons } from '../../layout/icons';
 import { ApiError } from '../../lib/api';
 import { downloadFile } from '../../lib/files';
+import { fmtNum } from '../../lib/format';
 import { formResolver } from '../../lib/zodForm';
 import { AddNewSelect } from './AddNewSelect';
 import { CargoSection, DotsMenu } from './CargoSection';
 import { DeclarationsSection } from './DeclarationsSection';
+import { DeliverySection } from './DeliverySection';
 import { SupportDocumentsModal } from './SupportDocuments';
+import { VgmDialog } from './VgmDialog';
+import { InvPlDialog } from './InvPlDialog';
 import {
   blankContainer,
   cleanForSubmit,
@@ -70,6 +82,11 @@ interface Step {
   render: (general: ReactNode) => ReactNode;
   /** The tab lays out the General Information card itself (an import's first tab). */
   placesGeneral?: boolean;
+  /**
+   * Not part of the shipment's Save: rendered outside the view-mode lock, saving on its own
+   * under its own permission (the Delivery tab).
+   */
+  free?: boolean;
 }
 
 type Choice = { value: string; label: string };
@@ -154,6 +171,8 @@ function ShipmentForm({
   // A saved shipment opens for viewing; ⋯ → Edit unlocks it. New ones start editable.
   const [editing, setEditing] = useState(!detail);
   const [supportDocs, setSupportDocs] = useState(false);
+  const [vgmOpen, setVgmOpen] = useState(false);
+  const [invPlOpen, setInvPlOpen] = useState(false);
   const readOnly = !can('shipments:write') || !editing;
   const clientLocked = !!detail && detail.declarations.some((d) => d.hasLedgerEntry);
 
@@ -207,10 +226,33 @@ function ShipmentForm({
     if (legal !== now) setValue('shipperName', legal, { shouldDirty: !!detail });
   }, [clientId, direction, detail, lookups.clients, methods, setValue]);
 
+  const canSeeDeliveries = can('drivers:read');
   const steps = useMemo(
-    () => buildSteps(direction, transportMode, lookups, detail, readOnly),
-    [direction, transportMode, lookups, detail, readOnly],
+    (): Step[] => [
+      ...buildSteps(direction, transportMode, lookups, detail, readOnly),
+      // Drivers for each container, once the shipment is saved.
+      ...(detail && canSeeDeliveries
+        ? [
+            {
+              label: 'Delivery',
+              fields: [],
+              free: true,
+              render: () => <DeliverySection detail={detail} lookups={lookups} />,
+            },
+          ]
+        : []),
+    ],
+    [direction, transportMode, lookups, detail, readOnly, canSeeDeliveries],
   );
+  // Opened from the delivery board (?tab=delivery): straight to the Delivery tab, once.
+  const [searchParams] = useSearchParams();
+  const wantsDelivery = searchParams.get('tab') === 'delivery';
+  useEffect(() => {
+    if (!wantsDelivery) return;
+    const i = steps.findIndex((x) => x.label === 'Delivery');
+    if (i >= 0) setStep(i);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wantsDelivery]);
   const current = Math.min(step, steps.length - 1);
   const isLast = current === steps.length - 1;
 
@@ -280,6 +322,8 @@ function ShipmentForm({
    */
   const exportInvPl = async () => {
     if (!detail) return;
+    // Export: choose Excel or PDF, with a stamp or without, in a dialog.
+    if (detail.direction === 'EXPORT') return setInvPlOpen(true);
     setExporting(true);
     try {
       await downloadFile(`/shipments/${detail.id}/invoice-packing-list.xlsx`);
@@ -289,6 +333,16 @@ function ShipmentForm({
       setExporting(false);
     }
   };
+
+  /** VGM: export CY/CY shipments only, once saved with their containers. */
+  const vgmShown = detail?.direction === 'EXPORT' && detail.loadType === 'FCL';
+  const vgmBlocked = !detail
+    ? null
+    : isDirty
+      ? 'Save your changes first'
+      : detail.containers.length === 0
+        ? 'Add the containers first (Booking, Schedule & Vessel)'
+        : null;
 
   /** ⋯ → Cancel Edit: drop the changes and go back to viewing. */
   const cancelEdit = () => {
@@ -429,11 +483,27 @@ function ShipmentForm({
                   ? `Export INV + PL: ${exportBlocked.toLowerCase()}`
                   : detail.direction === 'IMPORT'
                     ? 'Export INV + PL: invoice + packing list, customs cover letter and transfer of rights in Excel'
-                    : 'Export INV + PL: invoice + packing list in Excel, one sheet per invoice'
+                    : 'Export INV + PL: invoice + packing list as Excel or PDF, with or without a stamp'
             }
           >
             {exporting ? <span className={f.spinner} aria-hidden /> : icons.download({})}
           </button>
+          {vgmShown && (
+            <button
+              type="button"
+              className={f.iconBtn}
+              onClick={() => setVgmOpen(true)}
+              disabled={!!vgmBlocked}
+              aria-label="VGM"
+              title={
+                vgmBlocked
+                  ? `VGM: ${vgmBlocked.toLowerCase()}`
+                  : 'VGM: verified gross mass of each container, as PDF or Excel'
+              }
+            >
+              {fi.weight({})}
+            </button>
+          )}
           <button
             type="button"
             className={f.iconBtn}
@@ -471,11 +541,12 @@ function ShipmentForm({
     </div>
   );
 
-  // The card is half the page wide (Parties sits beside it): the shipment number on its own
-  // row, then two fields a row. Imports and exports alike.
+  // The card is half the page wide (Parties sits beside it), two fields a row. Left column:
+  // Shipment Number, Client, Freight Method, Incoterms; right column: Shipment Type, Shipping
+  // Terms, Received Document Date, then CRD (exports only). Imports and exports alike.
   const half = true;
   const referenceField = (
-    <div className="form-field-group" style={spanStyle(half ? 'full' : 2)}>
+    <div className="form-field-group" style={spanStyle(half ? 1 : 2)}>
       <FieldLabel name="reference" label="Shipment Number" />
       <input
         id="f-reference"
@@ -487,9 +558,19 @@ function ShipmentForm({
       />
     </div>
   );
+  const directionSelect = (
+    <Select
+      name="direction"
+      label="Shipment Type"
+      options={DIRECTIONS}
+      onChange={() => setStep(0)}
+      span={half ? 1 : 2}
+    />
+  );
   const generalCard = (
     <Card title="General Information" icon="idCard" cols={half ? 2 : 4}>
       {half && referenceField}
+      {half && directionSelect}
       <div className="form-field-group" style={spanStyle(half ? 1 : 2)}>
         <FieldLabel name="clientId" label="Client" />
         <select
@@ -513,12 +594,12 @@ function ShipmentForm({
         </select>
       </div>
       {!half && referenceField}
+      {!half && directionSelect}
       <Select
-        name="direction"
-        label="Shipment Type"
-        options={DIRECTIONS}
-        onChange={() => setStep(0)}
-        span={half ? 1 : 2}
+        name="loadType"
+        label="Shipping Terms"
+        options={transportMode === 'AIR' ? AIR_TERMS : TERMS}
+        disabled={transportMode === 'AIR'}
       />
       <Select
         name="transportMode"
@@ -528,11 +609,11 @@ function ShipmentForm({
         // Switching away from Air: pick CY / CY so Sea and Truck have terms.
         onChange={() => loadType === 'NONE' && setValue('loadType', 'FCL')}
       />
-      <Select
-        name="loadType"
-        label="Shipping Terms"
-        options={transportMode === 'AIR' ? AIR_TERMS : TERMS}
-        disabled={transportMode === 'AIR'}
+      <Field
+        name="receivedDocumentDate"
+        label="Received Document Date"
+        type="date"
+        span={half ? 1 : 2}
       />
       <Select
         name="incoterm"
@@ -540,12 +621,7 @@ function ShipmentForm({
         options={INCOTERMS.map((t) => ({ value: t, label: `${t} – ${INCOTERM_LABEL[t]}` }))}
         placeholder="Select incoterm"
       />
-      <Field
-        name="receivedDocumentDate"
-        label="Received Document Date"
-        type="date"
-        span={half ? 1 : 2}
-      />
+      {direction === 'EXPORT' && <Field name="crd" label="CRD" type="date" />}
     </Card>
   );
 
@@ -619,9 +695,12 @@ function ShipmentForm({
                 </div>
               )}
 
-              {steps[current]!.render(generalCard)}
+              {!steps[current]!.free && steps[current]!.render(generalCard)}
             </div>
           </fieldset>
+          {steps[current]!.free && (
+            <div className={f.stack}>{steps[current]!.render(generalCard)}</div>
+          )}
         </form>
       </FormProvider>
       {supportDocs && detail && (
@@ -630,6 +709,20 @@ function ShipmentForm({
           link={{ shipmentId: detail.id }}
           clientId={detail.clientId}
           onClose={() => setSupportDocs(false)}
+        />
+      )}
+      {invPlOpen && detail && (
+        <InvPlDialog
+          shipmentId={detail.id}
+          reference={detail.reference}
+          onClose={() => setInvPlOpen(false)}
+        />
+      )}
+      {vgmOpen && detail && (
+        <VgmDialog
+          shipmentId={detail.id}
+          reference={detail.reference}
+          onClose={() => setVgmOpen(false)}
         />
       )}
     </section>
@@ -688,6 +781,33 @@ function CbmField() {
       placeholder={lines ? `${+lines.toFixed(3)} (from invoices)` : '0.000'}
       decimals={3}
     />
+  );
+}
+
+/** The invoice lines' gross weight total (kg): shown, not typed, like Quantity Pkgs. */
+function GrossWeightField() {
+  const { control } = useFormContext<FormValues>();
+  const invoices = useWatch({ control, name: 'invoices' });
+  const total = (invoices ?? []).reduce(
+    (n, inv) => n + (inv.lines ?? []).reduce((m, l) => m + toNum(l.grossWeightKg), 0),
+    0,
+  );
+  return (
+    <div className="form-field-group">
+      <label htmlFor="f-grossWeight" className={f.label}>
+        Gross Weight KGS (Automatic)
+      </label>
+      <div className={f.plain}>
+        <input
+          id="f-grossWeight"
+          className={`form-field-box ${f.refBox} ${f.autoBox}`}
+          value={total ? fmtNum(total, 3) : ''}
+          placeholder="0"
+          readOnly
+          tabIndex={-1}
+        />
+      </div>
+    </div>
   );
 }
 
@@ -1365,7 +1485,7 @@ function ContainersCard() {
     <Card
       title="Containers"
       icon="container"
-      cols={1}
+      cols={2}
       // At the top right, level with the title, as on Customs Declarations.
       action={
         <div className="cargo-actions">
@@ -1379,88 +1499,104 @@ function ContainersCard() {
         </div>
       }
     >
-      <div>
-        {lcl && arr.fields.length === 0 && (
-          <p className={f.note}>Optional for LCL: add the container if you know it.</p>
-        )}
-        {arr.fields.length > 0 && (
-          <div className="cdc-lines-wrap">
-            <table className="cdc-lines-table">
-              <thead>
-                <tr>
-                  <th>Container No.</th>
-                  <th>Size</th>
-                  <th>Liner Seal</th>
-                  {direction === 'EXPORT' && <th>Customs Seal</th>}
-                  {byTruck && <th>Truck No.</th>}
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {arr.fields.map((row, i) => (
-                  <tr key={row.id}>
-                    <td>
-                      <input
-                        className="form-field-box"
-                        placeholder="e.g. MRKU8974303"
-                        {...register(`containers.${i}.containerNo`)}
-                        aria-invalid={!!errs?.[i]?.containerNo}
-                      />
-                      <FieldError message={errs?.[i]?.containerNo?.message} />
-                    </td>
-                    <td>
-                      <select className="form-field-box" {...register(`containers.${i}.size`)}>
-                        <option value="">Size</option>
-                        {CONTAINER_SIZES.map((s) => (
-                          <option key={s} value={s}>
-                            {s}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td>
-                      <input
-                        className="form-field-box"
-                        placeholder="Liner Seal"
-                        {...register(`containers.${i}.linerSeal`)}
-                      />
-                    </td>
-                    {direction === 'EXPORT' && (
-                      <td>
-                        <input
-                          className="form-field-box"
-                          placeholder="Customs Seal"
-                          {...register(`containers.${i}.customsSeal`)}
-                        />
-                      </td>
-                    )}
-                    {byTruck && (
-                      <td>
-                        <input
-                          className="form-field-box"
-                          placeholder="e.g. 3A-1234"
-                          {...register(`containers.${i}.truckNo`)}
-                        />
-                      </td>
-                    )}
-                    <td>
-                      <button
-                        type="button"
-                        className="cdc-remove-line-btn"
-                        title="Remove container"
-                        onClick={() => arr.remove(i)}
-                      >
-                        ×
-                      </button>
-                    </td>
-                  </tr>
+      {lcl && arr.fields.length === 0 && (
+        <p className={`${f.note} ${f.ctnrFull}`}>
+          Optional for LCL: add the container if you know it.
+        </p>
+      )}
+      {/* Each container as two fields a row, like the Booking card: Container No. | Size, then
+          Liner Seal | Customs Seal (exports), then Truck No. (by truck). */}
+      {arr.fields.map((row, i) => {
+        const id = (k: string) => `f-containers-${i}-${k}`;
+        return (
+          <Fragment key={row.id}>
+            <div className={f.ctnrHead}>
+              <span>Container {i + 1}</span>
+              <button
+                type="button"
+                className="cdc-remove-line-btn"
+                title="Remove container"
+                aria-label={`Remove container ${i + 1}`}
+                onClick={() => arr.remove(i)}
+              >
+                ×
+              </button>
+            </div>
+            <div className="form-field-group">
+              <label htmlFor={id('no')} className={f.label}>
+                Container No.
+              </label>
+              <input
+                id={id('no')}
+                className="form-field-box"
+                placeholder="e.g. MRKU8974303"
+                {...register(`containers.${i}.containerNo`)}
+                aria-invalid={!!errs?.[i]?.containerNo}
+              />
+              <FieldError message={errs?.[i]?.containerNo?.message} />
+            </div>
+            <div className="form-field-group">
+              <label htmlFor={id('size')} className={f.label}>
+                Size
+              </label>
+              <select
+                id={id('size')}
+                className="form-select-box"
+                {...register(`containers.${i}.size`)}
+              >
+                <option value="">Select size</option>
+                {CONTAINER_SIZES.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        <FieldError message={errs?.message} />
-      </div>
+              </select>
+            </div>
+            <div className="form-field-group">
+              <label htmlFor={id('liner')} className={f.label}>
+                Liner Seal
+              </label>
+              <input
+                id={id('liner')}
+                className="form-field-box"
+                placeholder="Liner Seal"
+                {...register(`containers.${i}.linerSeal`)}
+              />
+            </div>
+            {direction === 'EXPORT' && (
+              <div className="form-field-group">
+                <label htmlFor={id('customs')} className={f.label}>
+                  Customs Seal
+                </label>
+                <input
+                  id={id('customs')}
+                  className="form-field-box"
+                  placeholder="Customs Seal"
+                  {...register(`containers.${i}.customsSeal`)}
+                />
+              </div>
+            )}
+            {byTruck && (
+              <div className="form-field-group">
+                <label htmlFor={id('truck')} className={f.label}>
+                  Truck No.
+                </label>
+                <input
+                  id={id('truck')}
+                  className="form-field-box"
+                  placeholder="e.g. 3A-1234"
+                  {...register(`containers.${i}.truckNo`)}
+                />
+              </div>
+            )}
+          </Fragment>
+        );
+      })}
+      {errs?.message && (
+        <div className={f.ctnrFull}>
+          <FieldError message={errs.message} />
+        </div>
+      )}
     </Card>
   );
 }
@@ -1526,6 +1662,7 @@ function buildSteps(
           'cbm',
           'material',
           'receivedDocumentDate',
+          'crd',
         ],
         // General Information | Parties, then Cargo | Quantity & Unit.
         placesGeneral: true,
@@ -1557,6 +1694,7 @@ function buildSteps(
                 readOnly
               />
               <Select name="quantityUnit" label="Unit" options={units} placeholder="Select unit" />
+              <GrossWeightField />
               <CbmField />
             </Card>
           </div>
@@ -1575,7 +1713,7 @@ function buildSteps(
         label: air ? 'Air Waybill & Schedule' : 'Booking, Schedule & Vessel',
         fields: [
           'bookingNo',
-          'crd',
+          'soNo',
           'hblNo',
           'hblDate',
           'etd',
@@ -1594,15 +1732,8 @@ function buildSteps(
         // Schedule | Vessel, Booking | Containers, then Certificate of Origin. By air:
         // Schedule | Air Waybill, then Certificate of Origin. The clearance port is with the
         // customs declarations (last tab), as on an import.
-        render: () => (
-          <div className={`${f.columns} ${f.open}`}>
-            <ExportSchedule />
-            {!air && (
-              <Card title="Vessel" icon="ship" cols={2}>
-                <Field name="vesselName" label="Vessel Name" />
-                <Field name="voyageNo" label="Voyage No." />
-              </Card>
-            )}
+        render: () => {
+          const booking = (
             <Card title={air ? 'Air Waybill' : 'Booking'} icon={air ? 'plane' : 'file'} cols={2}>
               {/* By air the HAWB comes first, then the MAWB. */}
               {air ? (
@@ -1612,21 +1743,48 @@ function buildSteps(
                 </>
               ) : (
                 <>
-                  <Field name="bookingNo" label="Booking / SO No." />
+                  <Field name="bookingNo" label="Booking No." />
+                  <Field name="soNo" label="S/O No." />
                   <Field name="hblNo" label="HBL No." />
                 </>
               )}
               <Field name="hblDate" label={hblDateLabel} type="date" />
-              <Field name="crd" label="CRD" type="date" />
             </Card>
-            {!air && <ContainersCard />}
+          );
+          const co = (
             <Card title="Certificate of Origin" icon="file" cols={2}>
               <CoFormSelect lookups={lookups} />
               <CoStatusSelect />
               <Field name="coNumber" label="CO Number" span="full" />
             </Card>
-          </div>
-        ),
+          );
+          if (air)
+            return (
+              <div className={`${f.columns} ${f.open}`}>
+                <ExportSchedule />
+                {booking}
+                {co}
+              </div>
+            );
+          // Two columns that stack on their own, so more containers on the right never push
+          // the Certificate of Origin down on the left.
+          return (
+            <div className={`${f.columns} ${f.open}`}>
+              <div className={f.col}>
+                <ExportSchedule />
+                {booking}
+                {co}
+              </div>
+              <div className={f.col}>
+                <Card title="Vessel" icon="ship" cols={2}>
+                  <Field name="vesselName" label="Vessel Name" />
+                  <Field name="voyageNo" label="Voyage No." />
+                </Card>
+                <ContainersCard />
+              </div>
+            </div>
+          );
+        },
       },
       {
         label: 'Customs Declaration',
@@ -1708,6 +1866,7 @@ function buildSteps(
               readOnly
             />
             <Select name="quantityUnit" label="Unit" options={units} placeholder="Select unit" />
+            <GrossWeightField />
             <CbmField />
           </Card>
         </div>

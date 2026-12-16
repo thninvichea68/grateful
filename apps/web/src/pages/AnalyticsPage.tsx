@@ -1,8 +1,7 @@
-import { Suspense, lazy, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   useAccounts,
-  useByCountry,
   useClearanceStatus,
   useForwarders,
   useForwardersMonthly,
@@ -21,17 +20,7 @@ import { MonthlyVolumeCard } from './analytics/TrendCards';
 import { PortsCard } from './analytics/PortsCard';
 import { ForwarderTrendCard } from './analytics/ForwarderTrendCard';
 import { ForwarderRankCard } from './analytics/ForwarderRankCard';
-import { ChartState, dash, monthLabel } from './dashboard/parts';
-// Leaflet and its map tiles load only with the Analytics page.
-const ShipmentsMap = lazy(() =>
-  import('./analytics/ShipmentsMap').then((m) => ({ default: m.ShipmentsMap })),
-);
-
-/** Shipments by Country: one click flips Import ↔ Export. */
-const COUNTRY_FLOWS = [
-  { value: 'import' as const, label: 'Import' },
-  { value: 'export' as const, label: 'Export' },
-];
+import { dash, monthLabel } from './dashboard/parts';
 
 const MODES = {
   '': { label: 'All transport', mode: undefined, load: undefined },
@@ -108,8 +97,6 @@ export function AnalyticsPage() {
   const monthly = useMonthlyVolume(filters);
   const share = useTransportShare(filters);
   const clearance = useClearanceStatus(filters);
-  const [countryFlow, setCountryFlow] = useState<'import' | 'export'>('import');
-  const countries = useByCountry(filters, countryFlow);
   const fwd = useForwarders(filters);
   const fwdMonthly = useForwardersMonthly(filters);
   const ports = usePorts(filters);
@@ -225,34 +212,6 @@ export function AnalyticsPage() {
       />
 
       <AccountsBreakdown rows={accounts.data} loading={accounts.isLoading} error={accounts.error} />
-
-      <div className="card" style={{ marginTop: 18 }}>
-        <div className="an-section-title-row">
-          <div>
-            <h3>Shipments by {countryFlow === 'import' ? 'Origin' : 'Destination'} Country</h3>
-            <div className="an-section-sub">
-              Imports by country of origin, exports by destination country. Click a pin or a country
-              for its figures; nearby countries group into one bubble with their total.
-            </div>
-          </div>
-          <DirectionToggle
-            label="Country flow"
-            value={countryFlow}
-            onChange={setCountryFlow}
-            options={COUNTRY_FLOWS}
-          />
-        </div>
-        <ChartState
-          loading={countries.isLoading}
-          error={countries.error}
-          empty={!countries.data?.length}
-          height={460}
-        >
-          <Suspense fallback={<div className={dash.skeleton} style={{ minHeight: 460 }} />}>
-            <ShipmentsMap rows={countries.data ?? []} flow={countryFlow} />
-          </Suspense>
-        </ChartState>
-      </div>
     </section>
   );
 }

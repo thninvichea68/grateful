@@ -16,6 +16,7 @@ import {
   useClientMonth,
   useIssueDrafts,
   useSeparateAgency,
+  useStatementExclusion,
   useVoidReceipt,
 } from '../../features/billing';
 import { ErrorBanner, ExpandToggle, ui } from '../../components/ui';
@@ -105,6 +106,27 @@ function Workspace({
       );
     } catch (e) {
       toast(e instanceof Error ? e.message : 'Could not separate the DIS.');
+    }
+  };
+  // ⋯ → Exclude from statement / Include in statement (the document and ledger stay as they are).
+  const exclusion = useStatementExclusion();
+  const toggleStatement = async (d: BillingDocSlot) => {
+    const name = `${PACK_LABEL[d.type]} ${d.number ?? 'draft'}`;
+    const excluded = !d.excluded;
+    if (
+      excluded &&
+      !window.confirm(
+        `Exclude ${name} from the ${monthName(month)} statement?\n\n` +
+          `It stays issued with its number and stays in the Monthly Ledger; only the statement leaves it out. ` +
+          `You can include it again from the same menu.`,
+      )
+    )
+      return;
+    try {
+      await exclusion.mutateAsync({ type: d.type, id: d.id, excluded });
+      toast(excluded ? `${name} is off the statement.` : `${name} is on the statement again.`);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not change the statement.');
     }
   };
   const [paying, setPaying] = useState<BillingStatement | null>(null);
@@ -299,6 +321,15 @@ function Workspace({
                                         navigate(`/accounting/${d.type}/${d.id}?back=${back}`),
                                     },
                                     {
+                                      label: d.excluded
+                                        ? `Include ${name} in statement`
+                                        : `Exclude ${name} from statement`,
+                                      title: d.excluded
+                                        ? `Put ${name} back on the month statement`
+                                        : `Leave ${name} off the month statement; it stays issued and in the Monthly Ledger`,
+                                      onClick: () => void toggleStatement(d),
+                                    },
+                                    {
                                       label: `Delete ${name}`,
                                       title: `Delete only ${name}; the row's other documents stay`,
                                       danger: true,
@@ -374,6 +405,23 @@ function Workspace({
                     <td>
                       <DocChip d={d} back={back} />
                     </td>
+                    {canWrite && (
+                      <td style={{ width: 1, whiteSpace: 'nowrap', textAlign: 'right' }}>
+                        <button
+                          type="button"
+                          className="filter-btn"
+                          onClick={() => void toggleStatement(d)}
+                          disabled={exclusion.isPending}
+                          title={
+                            d.excluded
+                              ? 'Put it back on the month statement'
+                              : 'Leave it off the month statement; it stays issued and in the Monthly Ledger'
+                          }
+                        >
+                          {d.excluded ? 'Include in statement' : 'Exclude from statement'}
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -492,7 +540,7 @@ const FREIGHT_LABEL: Record<string, string> = {
 /** A document: number · amount; a draft is yellow. Opens the editor. */
 function DocChip({ d, back }: { d: BillingDocSlot; back: string }) {
   const draft = d.status === 'DRAFT';
-  const label = `${PACK_LABEL[d.type]} ${d.number ?? ''}, ${fmtMoney(d.total)}, ${draft ? 'draft (not issued yet)' : d.revised ? 'issued, revised' : 'issued'}`;
+  const label = `${PACK_LABEL[d.type]} ${d.number ?? ''}, ${fmtMoney(d.total)}, ${draft ? 'draft (not issued yet)' : d.revised ? 'issued, revised' : 'issued'}${d.excluded ? ', not on the statement' : ''}`;
   return (
     <Link
       to={`/accounting/${d.type}/${d.id}?back=${back}`}
@@ -502,7 +550,11 @@ function DocChip({ d, back }: { d: BillingDocSlot; back: string }) {
       aria-label={label}
     >
       <b>{d.number ?? 'Draft'}</b>
-      {d.revised && <em data-tag="revised">Revised</em>}
+      {d.excluded ? (
+        <em data-tag="excluded">Excluded</em>
+      ) : (
+        d.revised && <em data-tag="revised">Revised</em>
+      )}
       <span>{fmtMoney(d.total)}</span>
     </Link>
   );

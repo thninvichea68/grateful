@@ -12,6 +12,9 @@ export const PERMISSIONS = [
   /** Seal Plans (container seals, trucking and depot); saving also updates the containers. */
   'sealplans:read',
   'sealplans:write',
+  /** The customs broker's drivers (name, phone, truck plate) and their delivery assignments. */
+  'drivers:read',
+  'drivers:write',
   'clients:read',
   'clients:write',
   'cutstock:read',
@@ -85,8 +88,18 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<RoleCode, Permission[]> = {
     'followups:write',
   ],
   VIEWER: READ_ALL.filter((p) => p !== 'audit:read' && p !== 'staff:read' && p !== 'reports:read'),
-  /** The customs broker (Chea): writes Credit Note vouchers and can look up shipments. */
-  CUSTOMS_BROKER: ['shipments:read', 'creditnotes:read', 'creditnotes:write'],
+  /**
+   * The customs broker (Chea): writes Credit Note vouchers, keeps the shipments up to date and
+   * manages the drivers who deliver them.
+   */
+  CUSTOMS_BROKER: [
+    'shipments:read',
+    'shipments:write',
+    'drivers:read',
+    'drivers:write',
+    'creditnotes:read',
+    'creditnotes:write',
+  ],
 };
 
 export const ROLE_LABEL: Record<RoleCode, string> = {

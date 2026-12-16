@@ -400,6 +400,15 @@ function Editor({
     await action.mutateAsync({ action: 'void', id: doc.id, body: { reason } });
     toast(`${cfg.title} cancelled.`);
   };
+  const restore = async () => {
+    if (!doc) return;
+    const reason = window.prompt(
+      `Why is ${doc.number ?? 'this document'} being restored? It comes back with its own number. (Kept in the audit log)`,
+    );
+    if (!reason) return;
+    await action.mutateAsync({ action: 'restore', id: doc.id, body: { reason } });
+    toast(`${cfg.title} ${doc.number ?? ''} restored.`);
+  };
   const remove = async () => {
     if (!doc || !window.confirm('Delete this draft?')) return;
     await action.mutateAsync({ action: 'delete', id: doc.id });
@@ -573,6 +582,18 @@ function Editor({
                 Cancel document
               </button>
             )}
+            {can('accounting:write') &&
+              doc?.status === 'VOID' &&
+              (type === 'tax-invoices' || type === 'disbursements' || type === 'debit-notes') && (
+                <button
+                  type="button"
+                  className="filter-btn"
+                  onClick={() => void restore()}
+                  disabled={action.isPending}
+                >
+                  Restore
+                </button>
+              )}
             {editable && (
               <button
                 type="button"

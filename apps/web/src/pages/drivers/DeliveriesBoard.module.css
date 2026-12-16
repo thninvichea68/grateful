@@ -1,0 +1,10 @@
+/* The type in its own colour, as on Credit Note and Record Summary: Import cyan, Export blue. */
+.type {
+  font-weight: 600;
+}
+.imp {
+  color: var(--accent-primary);
+}
+.exp {
+  color: var(--accent-blue);
+}

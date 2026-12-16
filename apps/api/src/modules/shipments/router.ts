@@ -8,16 +8,23 @@ import {
   freightMethodLabel,
   shipmentInputSchema,
   shipmentListQuerySchema,
+  vgmFileName,
+  vgmIncomplete,
+  vgmInputSchema,
 } from '@gs/shared';
 import { requireAuth, requirePermission } from '../../middleware/auth';
 import { parse } from '../../lib/validate';
+import { businessRule } from '../../lib/errors';
 import { attachmentName, excelUpload, requireFile } from '../../lib/http';
 import * as svc from './service';
 import { buildCargoTemplate, parseCargoWorkbook } from './excel';
 import { buildImportCargoTemplate, parseImportCargoWorkbook } from './importCargoExcel';
 import { buildPlanTemplate, importPlan } from './planImport';
-import { buildInvoicePackingList } from './invoicePackingList';
+import { buildInvoicePackingList, invoicePackingListData } from './invoicePackingList';
 import { buildImportInvoicePackingList } from './importInvoicePackingList';
+import { getVgm, saveVgm } from './vgm';
+import { vgmWorkbook } from './vgmExcel';
+import { clientStampImage, stampImage } from '../clients/stamps';
 import {
   allowedClients,
   assertClientAllowed,
@@ -84,7 +91,7 @@ shipmentsRouter.get('/export.xlsx', requirePermission('shipments:read'), async (
     ['Consignee', 24, (r) => r.consigneeName],
     ['Invoice Date', 12, (r) => r.invoiceDate],
     ['Country', 14, (r) => r.countryName],
-    ['Booking / SO No.', 14, (r) => r.bookingNo],
+    ['Booking No.', 14, (r) => r.bookingNo],
     [
       'Liner Seal',
       12,
@@ -271,21 +278,42 @@ shipmentsRouter.post(
   },
 );
 
+/** The export INV + PL as data, for its PDF page; with the client's stamps to choose from. */
+shipmentsRouter.get(
+  '/:id/invoice-packing-list',
+  requirePermission('shipments:read'),
+  async (req, res) => {
+    const { id } = parse(idParam, req.params);
+    const detail = await svc.getShipment(id);
+    assertClientVisible(req, detail.clientId, 'Shipment', 'shipments');
+    if (detail.direction !== 'EXPORT')
+      throw businessRule('The INV + PL PDF is for export shipments.');
+    res.json(await invoicePackingListData(id));
+  },
+);
+
+const invPlQuery = z.object({ stampId: z.string().uuid('Invalid stamp').optional() });
+
 /**
  * Invoice + packing list workbook in JR's layouts: the export INV+PL (one sheet per cargo
- * invoice), or for an import the INVOICE sheets plus the customs cover and transfer letters.
+ * invoice; ?stampId= prints one of the client's stamps under each SIGNATURE), or for an
+ * import the INVOICE sheets plus the customs cover and transfer letters.
  */
 shipmentsRouter.get(
   '/:id/invoice-packing-list.xlsx',
   requirePermission('shipments:read'),
   async (req, res) => {
     const { id } = parse(idParam, req.params);
+    const { stampId } = parse(invPlQuery, req.query);
     const detail = await svc.getShipment(id);
     assertClientVisible(req, detail.clientId, 'Shipment', 'shipments');
     const { buffer, fileName } =
       detail.direction === 'IMPORT'
         ? await buildImportInvoicePackingList(id)
-        : await buildInvoicePackingList(id);
+        : await buildInvoicePackingList(
+            id,
+            stampId ? await clientStampImage(stampId, detail.clientId) : null,
+          );
     res.setHeader(
       'Content-Type',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -294,6 +322,33 @@ shipmentsRouter.get(
     res.send(buffer);
   },
 );
+
+/** VGM of an export CY/CY shipment: its containers' weights and the signatory, as saved or filled in. */
+shipmentsRouter.get('/:id/vgm', requirePermission('shipments:read'), async (req, res) => {
+  const { id } = parse(idParam, req.params);
+  res.json(await getVgm(id, req));
+});
+
+shipmentsRouter.put('/:id/vgm', requirePermission('shipments:write'), async (req, res) => {
+  const { id } = parse(idParam, req.params);
+  res.json(await saveVgm(id, parse(vgmInputSchema, req.body), req));
+});
+
+/** The VGM workbook: one sheet per container, the form twice on an A4 page. */
+shipmentsRouter.get('/:id/vgm.xlsx', requirePermission('shipments:read'), async (req, res) => {
+  const { id } = parse(idParam, req.params);
+  const data = await getVgm(id, req);
+  const missing = vgmIncomplete(data);
+  if (missing) throw businessRule(missing);
+  const stamp = data.stampId ? await stampImage(data.stampId) : null;
+  const buffer = await vgmWorkbook(data, stamp).xlsx.writeBuffer();
+  res.setHeader(
+    'Content-Type',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  );
+  res.setHeader('Content-Disposition', attachmentName(`${vgmFileName(data)}.xlsx`));
+  res.send(Buffer.from(buffer));
+});
 
 /** Each client's "Completed when…" rules (the Shipping Plans ⋯ → Status rules dialog). */
 shipmentsRouter.get('/status-rules', requirePermission('shipments:read'), async (req, res) => {

@@ -152,6 +152,8 @@ export interface BillingDocSlot {
   total: string;
   /** Edited after it was issued (shown as Revised). */
   revised?: boolean;
+  /** Left off the month statement (Exclude from statement). */
+  excluded?: boolean;
 }
 
 export interface BillingShipmentRow {

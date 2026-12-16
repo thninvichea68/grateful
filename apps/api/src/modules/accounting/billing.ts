@@ -160,7 +160,8 @@ export async function clientMonth(clientId: string, month: string): Promise<Bill
     SELECT ${type} AS type, t.id, t.${sql.raw(no)} AS number, to_char(t.${sql.raw(date)}, 'YYYY-MM-DD') AS date,
            t.status::text AS status, t.total::text AS total, t.accounting_record_id AS "recordId",
            t.hbl, t.container_no AS "containerNo", ${sql.raw(ref)} AS reference, t.created_at,
-           (t.revised_at IS NOT NULL) AS revised
+           (t.revised_at IS NOT NULL) AS revised,
+           (t.excluded_from_statement_at IS NOT NULL) AS excluded
     FROM ${sql.raw(table)} t
     WHERE t.client_id = ${clientId} AND t.status <> 'VOID'
       AND (${linked} OR (t.accounting_record_id IS NULL AND ${inMonth(sql.raw(`t.${date}`), month)}))`;
@@ -187,6 +188,7 @@ export async function clientMonth(clientId: string, month: string): Promise<Bill
     status: d.status,
     total: d.total,
     revised: !!d.revised,
+    excluded: !!d.excluded,
   });
   const byRecord = new Map<string, DocPart[]>();
   const others: DocPart[] = [];
@@ -240,8 +242,9 @@ export async function clientMonth(clientId: string, month: string): Promise<Bill
   /* ----- Statements ----- */
   // Issued documents and drafts (marked DRAFT, so a month can be printed for checking first).
   // A $0.00 draft has nothing to bill yet and stays off.
+  // One excluded from the statement (⋯ → Exclude from statement) stays off it.
   const billable = (d: DocPart) =>
-    d.status === 'ISSUED' || (d.status === 'DRAFT' && toCents(d.total) > 0);
+    !d.excluded && (d.status === 'ISSUED' || (d.status === 'DRAFT' && toCents(d.total) > 0));
   const issued = (list: DocPart[], type: BillingPackType) =>
     list.filter((d) => d.type === type && billable(d));
   const isDraft = (list: DocPart[]) => list.some((d) => d.status === 'DRAFT');

@@ -910,6 +910,7 @@ function InvoiceCard({
           </button>
         )}
         <span className={c.toggle} aria-hidden="true">
+          <span>{open ? 'Hide' : 'Show'}</span>
           {CHEVRON}
         </span>
       </div>
@@ -1155,6 +1156,7 @@ function ImportInvoiceCard({
           </button>
         )}
         <span className={c.toggle} aria-hidden="true">
+          <span>{open ? 'Hide' : 'Show'}</span>
           {CHEVRON}
         </span>
       </div>

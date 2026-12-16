@@ -68,6 +68,13 @@ export const NAV: NavGroup[] = [
         permission: 'sealplans:read',
       },
       {
+        to: '/drivers',
+        label: 'Drivers',
+        title: 'Driver Management',
+        icon: 'truck',
+        permission: 'drivers:read',
+      },
+      {
         to: '/co',
         label: 'CO',
         title: 'CO — Certificates of Origin',

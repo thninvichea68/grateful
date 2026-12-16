@@ -582,6 +582,62 @@
       "when": 1796014340917,
       "tag": "0082_tax_invoice_custom_tax",
       "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1796100000000,
+      "tag": "0083_exclude_from_statement",
+      "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1796200000000,
+      "tag": "0084_shipment_so_no",
+      "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1796300000000,
+      "tag": "0085_drivers",
+      "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1796400000000,
+      "tag": "0086_deliveries",
+      "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1796500000000,
+      "tag": "0087_driver_files",
+      "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1796600000000,
+      "tag": "0088_vgm",
+      "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1796700000000,
+      "tag": "0089_client_stamps",
+      "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1796800000000,
+      "tag": "0090_vgm_stamp_scale",
+      "breakpoints": true
     }
   ]
 }

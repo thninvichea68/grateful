@@ -8,6 +8,7 @@ import {
   type ShipmentStatus,
 } from '../enums';
 import { multi } from './fields';
+import type { ShipmentDeliverySummary } from './drivers';
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
 
@@ -45,6 +46,8 @@ export interface KpiResponse {
   exports: number;
   cleared: number;
   clearancePending: number;
+  /** How many of clearancePending are exports (the rest are imports). */
+  clearancePendingExports: number;
   exceptions: number;
   previous: { total: number; imports: number; exports: number; cleared: number };
 }
@@ -91,7 +94,7 @@ export interface ForwarderRow {
   clearedPct: number;
 }
 
-/** One of the busiest forwarders' shipments in one month (every month of the period, 0s included). */
+/** One of the busiest forwarders' shipments in one month (every month of the period, 0s included); id '' = the 'Others' series. */
 export interface ForwarderMonthRow {
   month: string; // YYYY-MM
   id: string;
@@ -210,7 +213,9 @@ export interface LiveConsignment {
   invoiceNos: string[];
   forwarderName: string | null;
   clearancePortName: string | null;
-  eta: string | null;
+  /** An import's ETA, an export's ETD (each falls back to the other). */
+  date: string | null;
   status: ShipmentStatus;
   clearanceStatus: ClearanceStatus;
+  delivery: ShipmentDeliverySummary;
 }

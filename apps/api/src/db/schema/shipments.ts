@@ -11,6 +11,7 @@ import {
   pgView,
   numeric,
   jsonb,
+  smallint,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import {
@@ -31,6 +32,7 @@ import {
 import type { CoBreakdownInput, CoStatus } from '@gs/shared';
 import { users } from './auth';
 import { clients, consignees, forwarders, ports, countries } from './reference';
+import { clientStamps } from './stamps';
 
 /** The Shipping Plan record. */
 export const shipments = pgTable(
@@ -77,6 +79,8 @@ export const shipments = pgTable(
 
     // Booking / BL / vessel
     bookingNo: text('booking_no'),
+    /** The shipping order (S/O) no., kept apart from the booking no. */
+    soNo: text('so_no'),
     hblNo: text('hbl_no'),
     /** The HBL's date (by air: the HAWB / MAWB date). */
     hblDate: date('hbl_date'),
@@ -178,6 +182,15 @@ export const containerSealPlans = pgTable(
     /** Port or city of discharge, e.g. LOS ANGELES, CA. */
     destination: text('destination'),
     tareWeightKg: qty('tare_weight_kg'),
+    /** VGM: the cargo's gross weight in this container (VGM = it + the tare). */
+    cargoGrossKg: qty('cargo_gross_kg'),
+    /** VGM method: '1' (packed container weighed) or '2' (cargo weighed, plus the tare). */
+    vgmMethod: text('vgm_method').$type<'1' | '2'>(),
+    vgmDate: date('vgm_date'),
+    /** The client stamp printed on this VGM (null: none). */
+    vgmStampId: uuid('vgm_stamp_id').references(() => clientStamps.id, { onDelete: 'set null' }),
+    /** Its size, in % of "fits the signature box". */
+    vgmStampScale: smallint('vgm_stamp_scale'),
     truckBy: text('truck_by'),
     driverPhone: text('driver_phone'),
     truckNo: text('truck_no'),
@@ -196,6 +209,7 @@ export const containerSealPlans = pgTable(
       'container_seal_plans_has_factory',
       sql`shipment_id IS NOT NULL OR client_id IS NOT NULL`,
     ),
+    check('container_seal_plans_vgm_method_check', sql`vgm_method IN ('1', '2')`),
   ],
 );
 

@@ -20,6 +20,7 @@ import {
   type TransportMode,
 } from '../enums';
 import { paginationQuerySchema } from './common';
+import type { ShipmentDeliverySummary } from './drivers';
 import { decimal, headerFiltersParam, multi, optDate, optText, optUuid } from './fields';
 
 /** ISO 6346 shape: 4 letters + 7 digits. Spaces/dashes are stripped. */
@@ -281,6 +282,8 @@ export const shipmentInputSchema = z
     cbm: decimal(3, { min: 0 }),
     material: optText(60),
     bookingNo: optText(60),
+    /** The shipping order (S/O) no., kept apart from the booking no. */
+    soNo: optText(60),
     hblNo: optText(60),
     hblDate: optDate,
     vesselName: optText(80),
@@ -467,6 +470,8 @@ export interface ShipmentListItem {
     description: string | null;
   } | null;
   remark: string | null;
+  /** Where its delivery stands (Driver Management's trips). */
+  delivery: ShipmentDeliverySummary;
 }
 
 export interface ShipmentDetail {
@@ -495,6 +500,7 @@ export interface ShipmentDetail {
   material: string | null;
   incoterm: Incoterm | null;
   bookingNo: string | null;
+  soNo: string | null;
   hblNo: string | null;
   /** The HBL's date; by air, the HAWB / MAWB date. */
   hblDate: string | null;

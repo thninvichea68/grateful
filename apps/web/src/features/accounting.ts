@@ -406,7 +406,8 @@ export function useDocAction(type: BillingDocType) {
       body,
     }: {
       id?: string;
-      action: 'create' | 'update' | 'issue' | 'resubmit' | 'void' | 'correct' | 'delete';
+      action:
+        'create' | 'update' | 'issue' | 'resubmit' | 'void' | 'correct' | 'restore' | 'delete';
       body?: unknown;
     }) => {
       const base = `/accounting/docs/${type}`;
@@ -425,6 +426,9 @@ export function useDocAction(type: BillingDocType) {
         // An authorised correction of an issued document's number / date (with a reason).
         case 'correct':
           return api<BillingDoc>(`${base}/${id}/correct`, { method: 'POST', json: body });
+        // A cancelled tax invoice / DIS / debit note back to what it was (with a reason).
+        case 'restore':
+          return api<BillingDoc>(`${base}/${id}/restore`, { method: 'POST', json: body });
         case 'delete':
           return api<undefined>(`${base}/${id}`, { method: 'DELETE' });
       }

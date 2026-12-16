@@ -39,6 +39,7 @@ const AREAS: Record<string, { label: string; desc: string }> = {
   dashboard: { label: 'Dashboard', desc: 'Overview and Analytics' },
   shipments: { label: 'Shipments', desc: 'Shipping Plans and shipment forms' },
   sealplans: { label: 'Seal Plans', desc: 'Container seals, trucking and depot' },
+  drivers: { label: 'Drivers', desc: 'The customs broker’s drivers and deliveries' },
   clients: { label: 'Clients', desc: 'Client list and details' },
   cutstock: { label: 'CDC Master List', desc: 'Licensed items and balances' },
   accounting: { label: 'Accounting', desc: 'Ledger, invoices and notes' },

@@ -22,6 +22,10 @@ export function CorrectDocDialog({
   const [number, setNumber] = useState(doc.number ?? '');
   const [date, setDate] = useState(doc.date);
   const [reason, setReason] = useState('');
+  // The number typed belongs to another issued document: offer to exchange the two numbers.
+  const [takenNumber, setTakenNumber] = useState<string | null>(null);
+  const typed = number.trim().toUpperCase();
+  const swap = takenNumber !== null && takenNumber === typed;
   const changed = number.trim().toUpperCase() !== (doc.number ?? '') || date !== doc.date;
   const canSave = changed && reason.trim().length >= 3 && !action.isPending;
   // Why Save is off, so it never just looks stuck.
@@ -32,12 +36,22 @@ export function CorrectDocDialog({
       : null;
 
   const save = async () => {
-    await action.mutateAsync({
-      action: 'correct',
-      id: doc.id,
-      body: { number: number.trim(), date, reason: reason.trim() },
-    });
-    toast(`${title} corrected. The change is in the audit history.`);
+    try {
+      await action.mutateAsync({
+        action: 'correct',
+        id: doc.id,
+        body: { number: number.trim(), date, reason: reason.trim(), ...(swap ? { swap } : {}) },
+      });
+    } catch (err) {
+      if (!swap && /already used by another/i.test(err instanceof Error ? err.message : ''))
+        setTakenNumber(typed);
+      throw err;
+    }
+    toast(
+      swap
+        ? `${typed} and ${doc.number ?? ''} swapped. Both changes are in the audit history.`
+        : `${title} corrected. The change is in the audit history.`,
+    );
     onClose();
   };
 
@@ -48,7 +62,24 @@ export function CorrectDocDialog({
       onClose={onClose}
       width={520}
     >
-      <ErrorBanner error={action.error} />
+      {swap ? (
+        <div
+          role="status"
+          style={{
+            padding: '12px 16px',
+            borderRadius: 8,
+            marginBottom: 14,
+            background: 'var(--status-pending-bg)',
+            color: 'var(--status-pending-fg)',
+            fontWeight: 600,
+          }}
+        >
+          {typed} is already used by another {title.toLowerCase()}. Swap numbers: this one becomes{' '}
+          {typed} and that one becomes {doc.number}.
+        </div>
+      ) : (
+        <ErrorBanner error={action.error} />
+      )}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -108,7 +139,7 @@ export function CorrectDocDialog({
             Close
           </button>
           <button type="submit" className="btn-create-submit" disabled={!canSave}>
-            Save correction
+            {swap ? 'Swap numbers' : 'Save correction'}
           </button>
         </div>
       </form>

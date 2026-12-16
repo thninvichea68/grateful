@@ -181,6 +181,8 @@ export const taxInvoices = pgTable('tax_invoices', {
   pkgsUnit: text('pkgs_unit'),
   /** Last edited after it was issued ("Revised" in Bill to Clients). */
   revisedAt: timestamp('revised_at', { withTimezone: true }),
+  /** Left off the client's month statement (the document and ledger stay as they are). */
+  excludedFromStatementAt: timestamp('excluded_from_statement_at', { withTimezone: true }),
   subtotal: money('subtotal').notNull().default('0'),
   vat: money('vat').notNull().default('0'),
   total: money('total').notNull().default('0'),
@@ -232,6 +234,8 @@ export const disbursements = pgTable(
     pkgsUnit: text('pkgs_unit'),
     /** Last edited after it was issued ("Revised" in Bill to Clients). */
     revisedAt: timestamp('revised_at', { withTimezone: true }),
+    /** Left off the client's month statement (the document and ledger stay as they are). */
+    excludedFromStatementAt: timestamp('excluded_from_statement_at', { withTimezone: true }),
     total: money('total').notNull().default('0'),
     totalKhr: khr('total_khr').notNull().default('0'),
   },
@@ -275,6 +279,8 @@ export const debitNotes = pgTable('debit_notes', {
   pkgsUnit: text('pkgs_unit'),
   /** Last edited after it was issued ("Revised" in Bill to Clients). */
   revisedAt: timestamp('revised_at', { withTimezone: true }),
+  /** Left off the client's month statement (the document and ledger stay as they are). */
+  excludedFromStatementAt: timestamp('excluded_from_statement_at', { withTimezone: true }),
   total: money('total').notNull().default('0'),
 });
 

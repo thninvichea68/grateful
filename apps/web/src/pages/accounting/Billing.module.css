@@ -448,6 +448,10 @@
 .chip em[data-tag='revised'] {
   color: var(--status-pending-fg);
 }
+/* Left off the month statement. */
+.chip em[data-tag='excluded'] {
+  color: var(--text-tertiary);
+}
 .chip[data-status='DRAFT'] :is(b, em) {
   color: var(--status-pending-fg);
 }

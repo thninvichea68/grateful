@@ -221,6 +221,8 @@ shipmentsRouter.post(
 const clientQuery = z.object({
   clientId: z.string().uuid('Choose a client first'),
   shipmentId: z.string().uuid().optional(),
+  /** Imports: the CDC master list the shipment cuts from (else the client's current one). */
+  masterListId: z.string().uuid().optional(),
 });
 
 /** The blank Export Template for the wizard's Cargo section. */
@@ -242,9 +244,9 @@ shipmentsRouter.get(
   '/import-cargo-template.xlsx',
   requirePermission('shipments:write'),
   async (req, res) => {
-    const { clientId } = parse(clientQuery, req.query);
+    const { clientId, masterListId } = parse(clientQuery, req.query);
     assertClientVisible(req, clientId, 'Client', 'shipments');
-    const { buffer, fileName } = await buildImportCargoTemplate(clientId);
+    const { buffer, fileName } = await buildImportCargoTemplate(clientId, masterListId);
     res.setHeader(
       'Content-Type',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -261,9 +263,14 @@ shipmentsRouter.post(
   excelUpload,
   async (req, res) => {
     const file = requireFile(req.file);
-    const { clientId, shipmentId } = parse(clientQuery, req.query);
+    const { clientId, shipmentId, masterListId } = parse(clientQuery, req.query);
     assertClientVisible(req, clientId, 'Client', 'shipments');
-    const result = await parseImportCargoWorkbook(file.buffer, file.originalname, clientId);
+    const result = await parseImportCargoWorkbook(
+      file.buffer,
+      file.originalname,
+      clientId,
+      masterListId,
+    );
     const used = await svc.existingInvoiceNumbers(
       clientId,
       result.invoices.map((i) => i.invoiceNo),

@@ -8,6 +8,7 @@ import {
   check,
   uniqueIndex,
   timestamp,
+  boolean,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import {
@@ -72,6 +73,15 @@ export const accountingRecords = pgTable(
     netProfit: money('net_profit').notNull().default('0'),
     cheaStatus: cheaStatusEnum('chea_status').notNull().default('UNPAID'),
     mark: text('mark'),
+    /**
+     * Numbered after every other document of the same date in its runs (INV / DIS / DN), as
+     * the accountant's workbook has it (e.g. E 354051 = DIS500, Nov 2026). Set by hand.
+     */
+    numberLast: boolean('number_last').notNull().default(false),
+    /** A typed (outside-the-system) number carried to this month's statement (1st of month). */
+    invStatementMonth: date('inv_statement_month', { mode: 'string' }),
+    disStatementMonth: date('dis_statement_month', { mode: 'string' }),
+    dnStatementMonth: date('dn_statement_month', { mode: 'string' }),
     createdById: uuid('created_by_id').references(() => users.id, { onDelete: 'set null' }),
     updatedById: uuid('updated_by_id').references(() => users.id, { onDelete: 'set null' }),
     ...timestamps,
@@ -183,6 +193,8 @@ export const taxInvoices = pgTable('tax_invoices', {
   revisedAt: timestamp('revised_at', { withTimezone: true }),
   /** Left off the client's month statement (the document and ledger stay as they are). */
   excludedFromStatementAt: timestamp('excluded_from_statement_at', { withTimezone: true }),
+  /** Listed on this month's statement (1st of the month) instead of its own: carried. */
+  statementMonth: date('statement_month', { mode: 'string' }),
   subtotal: money('subtotal').notNull().default('0'),
   vat: money('vat').notNull().default('0'),
   total: money('total').notNull().default('0'),
@@ -236,6 +248,8 @@ export const disbursements = pgTable(
     revisedAt: timestamp('revised_at', { withTimezone: true }),
     /** Left off the client's month statement (the document and ledger stay as they are). */
     excludedFromStatementAt: timestamp('excluded_from_statement_at', { withTimezone: true }),
+    /** Listed on this month's statement (1st of the month) instead of its own: carried. */
+    statementMonth: date('statement_month', { mode: 'string' }),
     total: money('total').notNull().default('0'),
     totalKhr: khr('total_khr').notNull().default('0'),
   },
@@ -281,6 +295,8 @@ export const debitNotes = pgTable('debit_notes', {
   revisedAt: timestamp('revised_at', { withTimezone: true }),
   /** Left off the client's month statement (the document and ledger stay as they are). */
   excludedFromStatementAt: timestamp('excluded_from_statement_at', { withTimezone: true }),
+  /** Listed on this month's statement (1st of the month) instead of its own: carried. */
+  statementMonth: date('statement_month', { mode: 'string' }),
   total: money('total').notNull().default('0'),
 });
 

@@ -72,7 +72,7 @@ import {
   type AssignedNumbers,
   type NumberKind,
 } from './numbers';
-import { LEDGER_DATE, serviceLedgerDate } from './ledgerDate';
+import { LEDGER_DATE, lastWeekdayOfMonth, MONTH_END_FROM, serviceLedgerDate } from './ledgerDate';
 import {
   agencySummaryToLedger,
   separateIfIssuedEarly,
@@ -1050,7 +1050,10 @@ async function summaryToLedger(
     .from(recordSummaryLines)
     .where(eq(recordSummaryLines.recordSummaryId, summaryId));
   // The Invoice/THC summary billed first: a DIS of its own, no tax invoice or debit note.
-  if (await isAgencyRow(tx, recordId)) return agencySummaryToLedger(tx, recordId, lines, req);
+  if (await isAgencyRow(tx, recordId)) {
+    await agencySummaryToLedger(tx, recordId, lines, req);
+    return datesToMonthEnd(tx, recordId, req);
+  }
   // The agency invoice / THC paid in another month than the declaration is billed on a DIS
   // of its own in that month; the services' INV / DIS / DN leave it out.
   const thcLines = lines.filter((l) => isThcLine(l.description));
@@ -1072,6 +1075,90 @@ async function summaryToLedger(
   await syncInvoiceNumber(tx, recordId, req);
   await syncDisbursementNumber(tx, recordId, req);
   await syncDebitNoteNumber(tx, recordId, req);
+  await datesToMonthEnd(tx, recordId, req);
+}
+
+/**
+ * A shipment billed without a tax invoice (its checked summary has no processing fee: a DIS
+ * only, or a DIS + DN; an agency / THC DIS) from MONTH_END_FROM on: its ledger entry and its
+ * live DIS and debit note are dated the last working day (Mon–Fri) of its ledger month, at
+ * that day's rate, so they are numbered after the month's invoiced shipments.
+ */
+async function datesToMonthEnd(tx: Tx, recordId: string, req: Request): Promise<void> {
+  const [rec] = await queryRows<{
+    invDate: string;
+    ledgerDate: string;
+    invoiced: boolean;
+  }>(
+    tx,
+    sql`SELECT to_char(a.inv_date, 'YYYY-MM-DD') AS "invDate",
+               to_char(${LEDGER_DATE}, 'YYYY-MM-DD') AS "ledgerDate",
+               (a.inv_revenue <> 0 OR EXISTS (SELECT 1 FROM tax_invoices t
+                  WHERE t.accounting_record_id = a.id AND t.status <> 'VOID')) AS invoiced
+        FROM accounting_records a WHERE a.id = ${recordId}`,
+  );
+  if (!rec || rec.invoiced || rec.ledgerDate < MONTH_END_FROM) return;
+  const date = lastWeekdayOfMonth(rec.ledgerDate);
+  if (date === rec.invDate) return;
+  const reason = `No tax invoice: dated the last working day of ${date.slice(0, 7)}`;
+  const rate = await rateOn(tx, date);
+  const vatRate = await vatRateOn(tx, date);
+  await tx
+    .update(accountingRecords)
+    .set({ invDate: date, exchangeRate: rate, vatRate, updatedById: req.auth?.userId ?? null })
+    .where(eq(accountingRecords.id, recordId));
+  await recompute(tx, recordId);
+  await audit(
+    tx,
+    {
+      action: 'UPDATE',
+      entity: 'accounting_record',
+      entityId: recordId,
+      before: { invDate: rec.invDate },
+      after: { invDate: date, exchangeRate: rate },
+      reason,
+    },
+    req,
+  );
+  for (const type of ['disbursements', 'debit-notes'] as const) {
+    const cfg = CONFIG[type];
+    const docs = (await tx
+      .select()
+      .from(cfg.table)
+      .where(
+        and(
+          eq(col(cfg.table, 'accountingRecordId'), recordId),
+          inArray(col(cfg.table, 'status'), ['DRAFT', 'ISSUED']),
+        ),
+      )) as Row[];
+    for (const d of docs) {
+      if (d[cfg.dateCol] === date) continue;
+      const set: Row = {
+        [cfg.dateCol]: date,
+        ...(cfg.kind !== 'plain' ? { exchangeRate: rate } : {}),
+      };
+      await tx
+        .update(cfg.table)
+        .set(set as never)
+        .where(eq(col(cfg.table, 'id'), d.id as string));
+      if (cfg.kind !== 'plain' && String(d.exchangeRate) !== String(rate))
+        await retotal(tx, type, d.id as string, rate, vatRate);
+      await audit(
+        tx,
+        {
+          action: 'UPDATE',
+          entity: cfg.sqlTable,
+          entityId: d.id as string,
+          before: { date: d[cfg.dateCol] },
+          after: set,
+          reason,
+        },
+        req,
+      );
+    }
+  }
+  // Its new date puts it after the month's invoiced shipments in the DIS / DN runs.
+  await resequence(tx, req);
 }
 
 /** A checked record summary unchecked, revised or cancelled: the amounts go back to the issued documents'. */
@@ -1297,6 +1384,109 @@ export async function setStatementExcluded(
       req,
     );
   });
+}
+
+/**
+ * Carry a client's tax invoices, DIS and debit notes onto a later month's account statement
+ * (one forgotten in August billed on November's), or (month null) back onto their own
+ * month's. A carried document leaves its own month's statement; the document, its number and
+ * the Monthly Ledger stay as they are. Carrying one left off its statement puts it back on.
+ */
+export async function setStatementMonth(
+  clientId: string,
+  month: string | null,
+  list: { type: IssueDatedType; id: string; manual?: boolean }[],
+  req: Request,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    for (const { type, id, manual } of list) {
+      if (manual) {
+        await carryTypedNumber(tx, clientId, month, type, id, req);
+        continue;
+      }
+      const cfg = CONFIG[type];
+      const doc = await lockDoc(tx, type, id);
+      const name = `${BILLING_LABEL[type]} ${(doc[cfg.numberCol!] as string | null) ?? 'draft'}`;
+      if (doc.clientId !== clientId) throw notFound(BILLING_LABEL[type]);
+      if (doc.status === 'VOID') throw conflict(`${name} is cancelled`);
+      const [{ home } = { home: '' }] = await queryRows<{ home: string }>(
+        tx,
+        sql`SELECT to_char(CASE WHEN a.id IS NOT NULL THEN ${LEDGER_DATE} ELSE t.${sql.raw(cfg.dateSql)} END, 'YYYY-MM') AS home
+            FROM ${sql.raw(cfg.sqlTable)} t LEFT JOIN accounting_records a ON a.id = t.accounting_record_id
+            WHERE t.id = ${id}`,
+      );
+      if (month && month <= home)
+        throw businessRule(`${name} belongs to ${home}: it can only be carried to a later month`);
+      const before = (doc.statementMonth as string | null)?.slice(0, 7) ?? null;
+      if (before === month) continue;
+      await tx
+        .update(cfg.table)
+        .set({
+          statementMonth: month ? `${month}-01` : null,
+          ...(month ? { excludedFromStatementAt: null } : {}),
+        } as never)
+        .where(eq(col(cfg.table, 'id'), id));
+      await audit(
+        tx,
+        {
+          action: 'UPDATE',
+          entity: cfg.sqlTable,
+          entityId: id,
+          before: { statementMonth: before },
+          after: { statementMonth: month },
+          reason: month
+            ? `Carried from the ${home} statement to the ${month} statement`
+            : `Back on its own (${home}) statement`,
+        },
+        req,
+      );
+    }
+  });
+}
+
+/** A number typed in the Monthly Ledger (no document here) onto another month's statement. */
+async function carryTypedNumber(
+  tx: Tx,
+  clientId: string,
+  month: string | null,
+  type: IssueDatedType,
+  recordId: string,
+  req: Request,
+): Promise<void> {
+  const kind = KIND[type];
+  const no = { INV: 'inv_no', DIS: 'dis_no', DN: 'dn_no' }[kind];
+  const at = { INV: 'inv_statement_month', DIS: 'dis_statement_month', DN: 'dn_statement_month' }[
+    kind
+  ];
+  const [r] = await queryRows<{ number: string | null; home: string; before: string | null }>(
+    tx,
+    sql`SELECT a.${sql.raw(no)} AS number, to_char(${LEDGER_DATE}, 'YYYY-MM') AS home,
+               to_char(a.${sql.raw(at)}, 'YYYY-MM') AS before
+        FROM accounting_records a WHERE a.id = ${recordId} AND a.client_id = ${clientId} FOR UPDATE`,
+  );
+  if (!r?.number) throw notFound(BILLING_LABEL[type]);
+  const name = `${BILLING_LABEL[type]} ${r.number}`;
+  if (month && month <= r.home)
+    throw businessRule(`${name} belongs to ${r.home}: it can only be carried to a later month`);
+  if (r.before === month) return;
+  await tx.execute(
+    sql`UPDATE accounting_records SET ${sql.raw(at)} = ${month ? `${month}-01` : null}::date
+        WHERE id = ${recordId}`,
+  );
+  await audit(
+    tx,
+    {
+      action: 'UPDATE',
+      entity: 'accounting_record',
+      entityId: recordId,
+      before: { [`${kind} statement month`]: r.before },
+      after: { [`${kind} statement month`]: month },
+      reason: month
+        ? `${name} (typed in the ledger) carried from the ${r.home} statement to the ${month} statement`
+        : `${name} (typed in the ledger) back on its own (${r.home}) statement`,
+    },
+    req,
+  );
 }
 
 /** The three documents dated from the clearance date and correctable once issued. */

@@ -2,7 +2,13 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { CUT_STOCK_CATEGORIES, CUT_STOCK_CATEGORY_LABEL } from '@gs/shared';
 import { useAuth } from '../auth/AuthProvider';
-import { useCutStock, useCutStockColumnValues, useLookups } from '../features/hooks';
+import {
+  useCdcMasterLists,
+  useCutStock,
+  useSaveCdcMasterList,
+  useCutStockColumnValues,
+  useLookups,
+} from '../features/hooks';
 import { HeaderFilter } from '../components/HeaderFilter';
 import { useHeaderFilters } from '../components/useHeaderFilters';
 import { TableState, ui } from '../components/ui';
@@ -13,6 +19,8 @@ import { downloadFile } from '../lib/files';
 import { fmtMoney, fmtNum, fmtPct } from '../lib/format';
 import { CutStockItemModal } from './cutstock/CutStockItemModal';
 import { ImportModal } from './cutstock/ImportModal';
+import { MasterListModal } from './cutstock/MasterListModal';
+import { listState, todayIso } from './cutstock/masterLists';
 import { PlansMoreMenu } from './plans/PlansMoreMenu';
 
 const COND_STYLE = {
@@ -44,6 +52,8 @@ const COLS: {
   { key: 'condition', label: 'Condition' },
   { key: 'declareRef', label: 'Declare No' },
 ];
+/** The list picker's "every list" value. */
+const ALL = 'all';
 
 export function CutStockPage() {
   const { can, user } = useAuth();
@@ -53,6 +63,7 @@ export function CutStockPage() {
   const [openItem, setOpenItem] = useState<string | 'new' | null>(null);
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [editingList, setEditingList] = useState(false);
 
   const clients = useMemo(() => lookups.data?.clients ?? [], [lookups.data]);
   const clientId = params.get('clientId') ?? '';
@@ -65,18 +76,45 @@ export function CutStockPage() {
   const condition = params.get('condition') ?? '';
   const sort = params.get('sort') ?? 'lineNo';
   const header = useHeaderFilters(params, setParams);
+  // The client's CDC master lists (old licence, renewal…): one picked, else its current one.
+  const lists = useCdcMasterLists(clientId);
+  const listParam = params.get('list') ?? '';
+  const allLists = listParam === ALL;
+  const selectedList = allLists
+    ? undefined
+    : (lists.data?.find((l) => l.id === listParam) ??
+      lists.data?.find((l) => l.current) ??
+      lists.data?.[0]);
+  const today = todayIso();
   const query = {
     clientId,
+    masterListId: selectedList?.id,
     q: q || undefined,
     category: category || undefined,
     condition: condition || undefined,
     filters: header.raw,
   };
-  const list = useCutStock({ ...query, pageSize: 500, sort });
+  // Wait for the lists, so the page doesn't load every list's items first.
+  const list = useCutStock({ ...query, pageSize: 500, sort }, !lists.isLoading);
   // The open header filter's values come from the list's other filters.
   const colValues = useCutStockColumnValues(header.openCol, query);
   const client = clients.find((c) => c.id === clientId);
   const s = list.data?.summary;
+
+  const saveList = useSaveCdcMasterList();
+  const canEditList = can('cutstock:write');
+  const listExpired = !!selectedList && listState(selectedList, today) === 'EXPIRED';
+  // The date fields save straight to the shown list.
+  const saveListDate = (field: 'issueDate' | 'expireDate', value: string) => {
+    if (!selectedList || value === (selectedList[field] ?? '')) return;
+    saveList.mutate(
+      { id: selectedList.id, body: { [field]: value || null } },
+      {
+        onSuccess: () => toast(`${field === 'issueDate' ? 'Issue' : 'Expire'} date saved.`),
+        onError: (e) => toast(e instanceof Error ? e.message : 'The date could not be saved.'),
+      },
+    );
+  };
 
   const set = (k: string, v: string) => {
     const next = new URLSearchParams(params);
@@ -103,36 +141,6 @@ export function CutStockPage() {
                 </option>
               ))}
             </select>
-            <SearchBox
-              placeholder="Search item, declare no…"
-              defaultValue={q}
-              onChange={(e) => set('q', e.target.value.trim())}
-              aria-label="Search items"
-            />
-            <select
-              className={ui.input}
-              value={category}
-              onChange={(e) => set('category', e.target.value)}
-              aria-label="Category"
-            >
-              <option value="">All Categories</option>
-              {CUT_STOCK_CATEGORIES.map((c) => (
-                <option key={c} value={c}>
-                  {CUT_STOCK_CATEGORY_LABEL[c]}
-                </option>
-              ))}
-            </select>
-            <select
-              className={ui.input}
-              value={condition}
-              onChange={(e) => set('condition', e.target.value)}
-              aria-label="Condition"
-            >
-              <option value="">All conditions</option>
-              <option value="OK">OK</option>
-              <option value="CHECK">CHECK (balance under 50%)</option>
-              <option value="OVER">Over-imported (below zero)</option>
-            </select>
             {user?.role === 'ADMIN' && clientId && (
               <button type="button" className="new-shipment-btn" onClick={() => setOpenItem('new')}>
                 + Add Item
@@ -142,14 +150,126 @@ export function CutStockPage() {
               exporting={exporting || !clientId}
               onExport={() => {
                 setExporting(true);
-                downloadFile('/cut-stock/export.xlsx', { clientId })
+                downloadFile('/cut-stock/export.xlsx', {
+                  clientId,
+                  masterListId: selectedList?.id,
+                })
                   .catch(() => toast('Export failed. Try again.'))
                   .finally(() => setExporting(false));
               }}
               onImport={can('cutstock:write') && clientId ? () => setImporting(true) : undefined}
-              exportHint={`${client?.name ?? 'This client'}'s master list · .xlsx`}
-              importHint="CDC master list workbook · .xlsx"
+              exportHint={`${client?.name ?? 'This client'}'s ${selectedList ? `list ${selectedList.cdcNo ?? ''}` : 'master lists'} · .xlsx`}
+              importHint="New or updated CDC master list · .xlsx"
             />
+          </div>
+        </div>
+        {/* The CDC master list shown (picked by its CDC no.) and its dates, then the filters. */}
+        <div className="cutstock-list-bar">
+          <div className="cutstock-list-fields">
+            <label className="cutstock-field">
+              <span>CDC No.</span>
+              <select
+                className={`${ui.input} cutstock-cdc`}
+                value={allLists ? ALL : (selectedList?.id ?? '')}
+                onChange={(e) => set('list', e.target.value)}
+                disabled={!lists.data?.length}
+                title="The CDC master list shown"
+              >
+                {!lists.data?.length && <option value="">No CDC master list</option>}
+                {lists.data?.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.cdcNo || 'No CDC no.'}
+                    {l.current ? ' · Current' : ''}
+                    {listState(l, today) === 'EXPIRED' ? ' · Expired' : ''}
+                  </option>
+                ))}
+                {(lists.data?.length ?? 0) > 1 && <option value={ALL}>All CDC master lists</option>}
+              </select>
+            </label>
+            <label className="cutstock-field">
+              <span>Issue Date</span>
+              <input
+                type="date"
+                className={ui.input}
+                // Saved when the field is left, not on every keystroke of the year.
+                key={`${selectedList?.id}-${selectedList?.issueDate}`}
+                defaultValue={selectedList?.issueDate ?? ''}
+                max={selectedList?.expireDate ?? undefined}
+                disabled={!selectedList || !canEditList}
+                onBlur={(e) => saveListDate('issueDate', e.target.value)}
+              />
+            </label>
+            <label className="cutstock-field">
+              <span>Expire Date</span>
+              <input
+                type="date"
+                className={ui.input}
+                // Saved when the field is left, not on every keystroke of the year.
+                key={`${selectedList?.id}-${selectedList?.expireDate}`}
+                defaultValue={selectedList?.expireDate ?? ''}
+                min={selectedList?.issueDate ?? undefined}
+                disabled={!selectedList || !canEditList}
+                onBlur={(e) => saveListDate('expireDate', e.target.value)}
+                style={
+                  listExpired
+                    ? {
+                        color: 'var(--status-exception-fg)',
+                        borderColor: 'var(--status-exception-fg)',
+                      }
+                    : undefined
+                }
+                title={listExpired ? 'This CDC master list has expired' : undefined}
+              />
+            </label>
+            {selectedList && (
+              <button
+                type="button"
+                className="filter-btn"
+                onClick={() => setEditingList(true)}
+                title="CDC no., dates and remark of this list"
+              >
+                {canEditList ? 'Edit list' : 'List details'}
+              </button>
+            )}
+          </div>
+          <div className="cutstock-list-fields">
+            <div className="cutstock-field">
+              <span>Search</span>
+              <SearchBox
+                placeholder="Item, declare no…"
+                defaultValue={q}
+                onChange={(e) => set('q', e.target.value.trim())}
+                aria-label="Search items"
+              />
+            </div>
+            <label className="cutstock-field">
+              <span>Category</span>
+              <select
+                className={ui.input}
+                value={category}
+                onChange={(e) => set('category', e.target.value)}
+              >
+                <option value="">All Categories</option>
+                {CUT_STOCK_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {CUT_STOCK_CATEGORY_LABEL[c]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="cutstock-field">
+              <span>Condition</span>
+              <select
+                className={ui.input}
+                value={condition}
+                onChange={(e) => set('condition', e.target.value)}
+              >
+                <option value="">All conditions</option>
+                <option value="OK">OK</option>
+                <option value="CHECK">CHECK (balance under 50%)</option>
+                <option value="OVER">Over-imported (below zero)</option>
+              </select>
+            </label>
           </div>
         </div>
         <div id="cutstockSummary">
@@ -212,7 +332,7 @@ export function CutStockPage() {
             </thead>
             <tbody>
               <TableState
-                cols={14}
+                cols={COLS.length}
                 loading={list.isLoading || (!clientId && lookups.isLoading)}
                 error={list.error}
                 empty={list.data?.data.length === 0}
@@ -264,6 +384,8 @@ export function CutStockPage() {
         <CutStockItemModal
           itemId={openItem === 'new' ? null : openItem}
           clientId={clientId}
+          masterListId={selectedList?.id}
+          listLabel={selectedList ? `CDC ${selectedList.cdcNo ?? '(no CDC no.)'}` : undefined}
           onClose={() => setOpenItem(null)}
         />
       )}
@@ -271,7 +393,18 @@ export function CutStockPage() {
         <ImportModal
           clientId={client.id}
           clientName={client.name}
+          lists={lists.data ?? []}
+          listId={selectedList?.id ?? null}
           onClose={() => setImporting(false)}
+          onImported={(id) => set('list', id)}
+        />
+      )}
+      {editingList && selectedList && (
+        <MasterListModal
+          list={selectedList}
+          editable={can('cutstock:write')}
+          onClose={() => setEditingList(false)}
+          onDeleted={() => set('list', '')}
         />
       )}
     </section>

@@ -1215,8 +1215,72 @@ body.sidebar-collapsed .submenu.acc-submenu .submenu-item svg {
   min-height: 0;
 }
 #view-cutstock .card > .card-header-row,
+#view-cutstock .card > .cutstock-list-bar,
 #view-cutstock .card > #cutstockSummary {
   flex-shrink: 0;
+}
+/* Second header row: the CDC master list (CDC No. + its dates) left, the filters right. Every
+   control is labelled above, 36px high and white, so both groups line up. */
+#view-cutstock .card > .card-header-row {
+  margin-bottom: 14px;
+}
+.cutstock-list-bar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  margin-bottom: 16px;
+}
+.cutstock-list-fields {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.cutstock-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.cutstock-field > span {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 14px;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+.cutstock-field > :is(select, input),
+.cutstock-list-fields > .filter-btn {
+  box-sizing: border-box;
+  height: 36px;
+  margin: 0;
+  background-color: var(--bg-surface);
+}
+.cutstock-field > select {
+  width: 180px;
+  text-overflow: ellipsis;
+}
+.cutstock-field > select.cutstock-cdc {
+  width: 250px;
+}
+.cutstock-field > input[type='date'] {
+  width: 150px;
+}
+.cutstock-field > :is(select, input):disabled {
+  opacity: 1;
+  color: var(--text-primary);
+  cursor: default;
+}
+.cutstock-list-fields > .filter-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 /* Shipping Plans, Seal Plans and Operations: same full-height card; the table takes the space
    between the header and the pager and scrolls inside it. Small screens keep normal page scrolling. */

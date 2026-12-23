@@ -90,6 +90,7 @@ export function emptyForm(direction: Direction, clientId = ''): FormValues {
     coForm: '',
     coNumber: '',
     coStatus: '',
+    cdcMasterListId: '',
     remark: '',
     containers: [blankContainer()],
     invoices: [blankInvoice()],
@@ -143,6 +144,7 @@ export function fromDetail(d: ShipmentDetail): FormValues {
     coForm: s(d.coForm),
     coNumber: s(d.coNumber),
     coStatus: s(d.coStatus),
+    cdcMasterListId: s(d.cdcMasterListId),
     remark: s(d.remark),
     containers: d.containers.length
       ? d.containers.map((c) => ({

@@ -61,6 +61,7 @@ import { DeclarationsSection } from './DeclarationsSection';
 import { DeliverySection } from './DeliverySection';
 import { SupportDocumentsModal } from './SupportDocuments';
 import { VgmDialog } from './VgmDialog';
+import { lastPlansList } from './lastPlansList';
 import { InvPlDialog } from './InvPlDialog';
 import {
   blankContainer,
@@ -131,7 +132,7 @@ export function ShipmentFormPage() {
     return (
       <section className="view active">
         <ErrorBanner error={existing.error ?? lookups.error} />
-        <BackLink to="/plans" label="Back to Shipping Plans" />
+        <BackLink to={lastPlansList()} label="Shipping Plans" />
       </section>
     );
   return <ShipmentForm key={id ?? 'new'} detail={existing.data} lookups={lookups.data!} />;
@@ -299,7 +300,7 @@ function ShipmentForm({
     try {
       await del.mutateAsync(detail.id);
       toast(`${detail.reference} deleted.`);
-      navigate('/plans');
+      navigate(lastPlansList(detail.direction));
     } catch {
       /* shown in banner */
     }
@@ -445,7 +446,7 @@ function ShipmentForm({
   ];
   const header = (
     <div className={`${backRow} ${f.topBar}`}>
-      <BackLink to="/plans" label="Shipping Plans" />
+      <BackLink to={lastPlansList(detail?.direction ?? direction)} label="Shipping Plans" />
       <div className={f.header}>
         <div style={{ minWidth: 0 }}>
           <div className={f.titleRow}>

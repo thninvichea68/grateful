@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useState, type ReactNode } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { BackLink } from '../../components/BackLink';
 import { useAuth } from '../../auth/AuthProvider';
 import { useClient, useDeleteClient, useLookups, useSaveClient } from '../../features/hooks';
@@ -23,6 +23,35 @@ function Empty() {
   return <span className={s.empty}>Not set</span>;
 }
 
+/** The page's tabs; the open one is kept in the URL (?tab=). */
+const TABS = [
+  { key: 'overview', label: 'Overview' },
+  { key: 'parties', label: 'Suppliers & Consignees' },
+  { key: 'documents', label: 'Documents & Stamps' },
+  { key: 'remarks', label: 'Remarks' },
+] as const;
+type TabKey = (typeof TABS)[number]['key'];
+
+/** One label : value row of an Overview card. */
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className={s.row}>
+      <dt>{label}</dt>
+      <dd>{children}</dd>
+    </div>
+  );
+}
+
+/** A small Overview card: a title, then its rows. */
+function InfoCard({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className={s.info}>
+      <h4 className={s.infoTitle}>{title}</h4>
+      <dl className={s.rows}>{children}</dl>
+    </div>
+  );
+}
+
 export function ClientDetailPage() {
   const { id = '' } = useParams();
   const { can } = useAuth();
@@ -33,6 +62,15 @@ export function ClientDetailPage() {
   const save = useSaveClient();
   const del = useDeleteClient();
   const [editing, setEditing] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const tabParam = params.get('tab');
+  const tab: TabKey = TABS.some((t) => t.key === tabParam) ? (tabParam as TabKey) : 'overview';
+  const openTab = (k: TabKey) => {
+    const next = new URLSearchParams(params);
+    if (k === 'overview') next.delete('tab');
+    else next.set('tab', k);
+    setParams(next, { replace: true });
+  };
   const c = client.data;
 
   if (client.isLoading)
@@ -78,7 +116,8 @@ export function ClientDetailPage() {
     lookups.data?.countries.find((x) => x.iso2 === c.countryIso2)?.name ?? c.countryIso2;
   return (
     <section className="view active">
-      {/* Hero: who the client is and where to go next, with the key numbers along the bottom. */}
+      {/* Header: who the client is and where to go next, with the key numbers along the bottom;
+          then the tabs. */}
       <div className={s.hero}>
         <div className={s.head}>
           <div className={s.identity}>
@@ -183,109 +222,91 @@ export function ClientDetailPage() {
       </div>
       <ErrorBanner error={save.error ?? del.error} />
 
-      <div className={s.layout}>
-        <div className={s.column}>
-          <div className="card">
-            <div className="card-header-row">
-              <h3>Client details</h3>
-            </div>
-            {/* One row per topic: its name on the left, the fields in a grid on the right. */}
-            <section className={s.section}>
-              <h4 className={s.sectionTitle}>Company</h4>
-              <dl className={s.fields}>
-                <div className={s.fieldWide}>
-                  <dt>Legal name</dt>
-                  <dd>{c.legalName ?? <Empty />}</dd>
-                </div>
-                <div>
-                  <dt>VATTIN</dt>
-                  <dd className={s.mono}>{c.vattin ?? <Empty />}</dd>
-                </div>
-                <div className={s.fieldFull}>
-                  <dt>Khmer name</dt>
-                  <dd lang="km">{c.legalNameKm ?? <Empty />}</dd>
-                </div>
-              </dl>
-            </section>
-            <section className={s.section}>
-              <h4 className={s.sectionTitle}>Contact</h4>
-              <dl className={s.fields}>
-                <div>
-                  <dt>Contact person</dt>
-                  <dd>{c.contactName ?? <Empty />}</dd>
-                </div>
-                <div>
-                  <dt>Email</dt>
-                  <dd>
-                    {c.contactEmail ? (
-                      <a className={s.link} href={`mailto:${c.contactEmail}`}>
-                        {c.contactEmail}
-                      </a>
-                    ) : (
-                      <Empty />
-                    )}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Phone</dt>
-                  <dd>
-                    {c.contactPhone ? (
-                      <a className={s.link} href={`tel:${c.contactPhone.replace(/\s+/g, '')}`}>
-                        {c.contactPhone}
-                      </a>
-                    ) : (
-                      <Empty />
-                    )}
-                  </dd>
-                </div>
-              </dl>
-            </section>
-            <section className={s.section}>
-              <h4 className={s.sectionTitle}>Billing</h4>
-              <dl className={s.fields}>
-                <div>
-                  <dt>Commission</dt>
-                  <dd>
-                    {fmtMoney(c.commissionUsd)} <span className={s.unit}>per declaration</span>
-                  </dd>
-                </div>
-                <div className={s.fieldWide}>
-                  <dt>THC / agency invoice</dt>
-                  <dd>
-                    {c.thcBilledApart
-                      ? 'Billed in the month paid (own DIS)'
-                      : 'Billed with services (declare month)'}
-                  </dd>
-                </div>
-              </dl>
-            </section>
-            <section className={s.section}>
-              <h4 className={s.sectionTitle}>Address</h4>
-              <dl className={`${s.fields} ${s.fieldsTwo}`}>
-                <div>
-                  <dt>English</dt>
-                  <dd className={s.address}>{c.address ?? <Empty />}</dd>
-                </div>
-                <div>
-                  <dt>Khmer</dt>
-                  <dd className={s.address} lang="km">
-                    {c.addressKm ?? <Empty />}
-                  </dd>
-                </div>
-              </dl>
-            </section>
-          </div>
+      <nav className={s.tabs} role="tablist" aria-label="Client sections">
+        {TABS.map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            role="tab"
+            className={s.tab}
+            aria-selected={tab === t.key}
+            onClick={() => openTab(t.key)}
+          >
+            {t.label}
+          </button>
+        ))}
+      </nav>
+
+      {tab === 'overview' && (
+        <div className={s.overview} role="tabpanel">
+          <InfoCard title="Company">
+            <Row label="Legal name">{c.legalName ?? <Empty />}</Row>
+            <Row label="Khmer name">
+              <span lang="km">{c.legalNameKm ?? <Empty />}</span>
+            </Row>
+            <Row label="VATTIN">
+              <span className={s.mono}>{c.vattin ?? <Empty />}</span>
+            </Row>
+          </InfoCard>
+          <InfoCard title="Contact">
+            <Row label="Contact person">{c.contactName ?? <Empty />}</Row>
+            <Row label="Email">
+              {c.contactEmail ? (
+                <a className={s.link} href={`mailto:${c.contactEmail}`}>
+                  {c.contactEmail}
+                </a>
+              ) : (
+                <Empty />
+              )}
+            </Row>
+            <Row label="Phone">
+              {c.contactPhone ? (
+                <a className={s.link} href={`tel:${c.contactPhone.replace(/\s+/g, '')}`}>
+                  {c.contactPhone}
+                </a>
+              ) : (
+                <Empty />
+              )}
+            </Row>
+          </InfoCard>
+          <InfoCard title="Billing">
+            <Row label="Commission">
+              {fmtMoney(c.commissionUsd)} <span className={s.unit}>per declaration</span>
+            </Row>
+            <Row label="THC / agency invoice">
+              {c.thcBilledApart
+                ? 'Billed in the month paid (own DIS)'
+                : 'Billed with services (declare month)'}
+            </Row>
+          </InfoCard>
+          <InfoCard title="Address">
+            <Row label="English">
+              <span className={s.address}>{c.address ?? <Empty />}</span>
+            </Row>
+            <Row label="Khmer">
+              <span className={s.address} lang="km">
+                {c.addressKm ?? <Empty />}
+              </span>
+            </Row>
+          </InfoCard>
         </div>
-        <div className={s.column}>
-          <RemarksCard clientId={c.id} />
+      )}
+      {tab === 'parties' && (
+        <div role="tabpanel">
+          <PartiesCard client={c} />
+        </div>
+      )}
+      {tab === 'documents' && (
+        <div className={s.twoCards} role="tabpanel">
           <AttachmentsCard clientId={c.id} title={c.name} />
           <StampsCard clientId={c.id} />
         </div>
-      </div>
-
-      <div className={s.parties}>
-        <PartiesCard client={c} />
-      </div>
+      )}
+      {tab === 'remarks' && (
+        <div role="tabpanel">
+          <RemarksCard clientId={c.id} />
+        </div>
+      )}
       {editing && (
         <ClientFormModal
           client={c}

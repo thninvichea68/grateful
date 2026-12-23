@@ -133,11 +133,14 @@ async function load(shipmentId: string): Promise<{ head: Head; lines: Line[] }> 
            p.code AS "portCode", p.name AS "portName", co.name AS "originName",
            c.code AS "clientCode", c.name AS "clientName", c.legal_name AS "legalName",
            c.address AS "clientAddress", c.vattin, c.contact_name AS "contactName", c.contact_phone AS "contactPhone",
-           c.cdc_no AS "cdcNo", to_char(c.cdc_issue_date, 'YYYY-MM-DD') AS "cdcIssueDate",
+           coalesce(ml.cdc_no, c.cdc_no) AS "cdcNo",
+           to_char(CASE WHEN ml.cdc_no IS NOT NULL THEN ml.issue_date ELSE c.cdc_issue_date END, 'YYYY-MM-DD') AS "cdcIssueDate",
            coalesce((SELECT json_agg(json_build_object('containerNo', k.container_no, 'size', k.size,
                                                        'linerSeal', k.liner_seal) ORDER BY k.sort_order)
                      FROM containers k WHERE k.shipment_id = s.id), '[]') AS containers
     FROM shipments s JOIN clients c ON c.id = s.client_id
+    LEFT JOIN cdc_master_lists ml
+      ON ml.id = coalesce(s.cdc_master_list_id, cdc_current_list(s.client_id, current_date))
     LEFT JOIN ports p ON p.id = s.clearance_port_id
     LEFT JOIN countries co ON co.iso2 = s.origin_country_iso2
     WHERE s.id = ${shipmentId} AND s.deleted_at IS NULL`,
@@ -155,7 +158,8 @@ async function load(shipmentId: string): Promise<{ head: Head; lines: Line[] }> 
     JOIN shipments s ON s.id = ci.shipment_id
     LEFT JOIN LATERAL (
       SELECT i.declare_ref, i.unit, i.unit_price FROM cut_stock_items i
-      WHERE i.client_id = s.client_id
+      WHERE i.client_id = s.client_id AND i.deleted_at IS NULL
+        AND i.master_list_id = coalesce(s.cdc_master_list_id, cdc_current_list(s.client_id, current_date))
         AND upper(trim(i.name)) = upper(trim(coalesce(nullif(l.description, ''), ci.description)))
       ORDER BY i.line_no LIMIT 1
     ) m ON true

@@ -440,7 +440,8 @@ async function loadRefs(tx: Tx | typeof db): Promise<Refs> {
     queryRows<Refs['consignees'][number]>(tx, sql`SELECT id, name FROM consignees ORDER BY name`),
     queryRows<Refs['cdcItems'][number]>(
       tx,
-      sql`SELECT id, client_id AS "clientId", declare_ref AS "declareRef", name FROM cut_stock_items WHERE deleted_at IS NULL`,
+      sql`SELECT id, client_id AS "clientId", declare_ref AS "declareRef", name FROM cut_stock_items
+          WHERE deleted_at IS NULL AND master_list_id = cdc_current_list(client_id, current_date)`,
     ),
   ]);
   return { clients, ports, countries, forwarders: fwd, consignees: cn, cdcItems };

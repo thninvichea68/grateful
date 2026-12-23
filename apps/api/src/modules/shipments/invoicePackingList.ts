@@ -90,10 +90,14 @@ async function load(shipmentId: string): Promise<{ head: Head; lines: Line[] }> 
            cn.name AS "consigneeName", cn.address AS "consigneeAddress",
            c.name AS "clientName", c.legal_name AS "legalName", c.legal_name_km AS "legalNameKm",
            c.address AS "clientAddress", c.contact_name AS "contactName", c.contact_phone AS "contactPhone",
-           c.cdc_no AS "cdcNo", to_char(c.cdc_issue_date, 'YYYY-MM-DD') AS "cdcIssueDate",
+           coalesce(ml.cdc_no, c.cdc_no) AS "cdcNo",
+           to_char(CASE WHEN ml.cdc_no IS NOT NULL THEN ml.issue_date ELSE c.cdc_issue_date END, 'YYYY-MM-DD') AS "cdcIssueDate",
            coalesce((SELECT json_agg(json_build_object('containerNo', k.container_no, 'size', k.size) ORDER BY k.sort_order)
                      FROM containers k WHERE k.shipment_id = s.id), '[]') AS containers
     FROM shipments s JOIN clients c ON c.id = s.client_id
+    LEFT JOIN cdc_master_lists ml
+      -- The list picked on the shipment, else the one valid on its ETD.
+      ON ml.id = coalesce(s.cdc_master_list_id, cdc_current_list(s.client_id, coalesce(s.etd, current_date)))
     LEFT JOIN ports p ON p.id = s.clearance_port_id
     LEFT JOIN countries co ON co.iso2 = s.destination_country_iso2
     LEFT JOIN consignees cn ON cn.id = s.consignee_id

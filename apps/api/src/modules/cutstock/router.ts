@@ -2,6 +2,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import {
   boolParam,
+  cdcMasterListInputSchema,
+  cdcMasterListUpdateSchema,
   cutStockItemInputSchema,
   cutStockItemUpdateSchema,
   cutStockListQuerySchema,
@@ -42,19 +44,54 @@ cutStockRouter.get('/values', requirePermission('cutstock:read'), async (req, re
 
 /** Item picker for CDC lines (any role that can edit shipments). */
 cutStockRouter.get('/options', requirePermission('shipments:read'), async (req, res) => {
-  const { clientId, q } = parse(
-    clientQuery.extend({ q: z.string().trim().max(80).optional() }),
+  const { clientId, q, masterListId } = parse(
+    clientQuery.extend({
+      q: z.string().trim().max(80).optional(),
+      masterListId: z.string().uuid().optional(),
+    }),
     req.query,
   );
   assertClientVisible(req, clientId, 'Client', 'cutstock');
-  res.json(await svc.cutStockOptions(clientId, q));
+  res.json(await svc.cutStockOptions(clientId, q, masterListId));
+});
+
+/* A client's CDC master lists (old licence, renewal…) with CDC no., issue and expire date. */
+const listParam = z.object({ listId: z.string().uuid('Invalid master list id') });
+
+cutStockRouter.get('/lists', requirePermission('cutstock:read'), async (req, res) => {
+  const { clientId } = parse(clientQuery, req.query);
+  assertClientVisible(req, clientId, 'Client', 'cutstock');
+  res.json(await svc.listMasterLists(clientId));
+});
+
+cutStockRouter.post('/lists', requirePermission('cutstock:write'), async (req, res) => {
+  const input = parse(cdcMasterListInputSchema, req.body);
+  assertClientAllowed(req, input.clientId, 'cutstock');
+  res.status(201).json(await svc.getMasterList(await svc.createMasterList(input, req)));
+});
+
+cutStockRouter.patch('/lists/:listId', requirePermission('cutstock:write'), async (req, res) => {
+  const { listId } = parse(listParam, req.params);
+  assertClientAllowed(req, (await svc.getMasterList(listId)).clientId, 'cutstock');
+  await svc.updateMasterList(listId, parse(cdcMasterListUpdateSchema, req.body), req);
+  res.json(await svc.getMasterList(listId));
+});
+
+cutStockRouter.delete('/lists/:listId', requirePermission('cutstock:write'), async (req, res) => {
+  const { listId } = parse(listParam, req.params);
+  assertClientAllowed(req, (await svc.getMasterList(listId)).clientId, 'cutstock');
+  await svc.deleteMasterList(listId, req);
+  res.status(204).end();
 });
 
 cutStockRouter.get('/export.xlsx', requirePermission('cutstock:read'), async (req, res) => {
-  const { clientId } = parse(clientQuery, req.query);
+  const { clientId, masterListId } = parse(
+    clientQuery.extend({ masterListId: z.string().uuid().optional() }),
+    req.query,
+  );
   assertClientVisible(req, clientId, 'Client', 'cutstock');
   const [c] = await db.select({ code: clients.code }).from(clients).where(eq(clients.id, clientId));
-  const wb = await svc.exportMasterList(clientId);
+  const wb = await svc.exportMasterList(clientId, masterListId);
   res.setHeader(
     'Content-Type',
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -74,14 +111,53 @@ cutStockRouter.post(
   requirePermission('cutstock:write'),
   excelUpload,
   async (req, res) => {
-    const q = parse(clientQuery.extend({ dryRun: boolParam, updateOpening: boolParam }), req.query);
+    const q = parse(
+      clientQuery.extend({
+        dryRun: boolParam,
+        updateOpening: boolParam,
+        /** Into this existing list (else the client's current one)… */
+        masterListId: z.string().uuid().optional(),
+        /** …or, with asNew, into a new list with these details. */
+        asNew: boolParam,
+        cdcNo: z.string().trim().max(60).optional(),
+        issueDate: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .optional(),
+        expireDate: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .optional(),
+        remark: z.string().trim().max(300).optional(),
+      }),
+      req.query,
+    );
     assertClientAllowed(req, q.clientId, 'cutstock');
+    const newList = q.asNew
+      ? parse(cdcMasterListInputSchema, {
+          clientId: q.clientId,
+          cdcNo: q.cdcNo,
+          issueDate: q.issueDate,
+          expireDate: q.expireDate,
+          remark: q.remark,
+        })
+      : undefined;
     const file = requireFile(req.file);
     res.json(
       await svc.importMasterList(
         q.clientId,
         file.buffer,
-        { dryRun: q.dryRun ?? true, updateOpening: q.updateOpening ?? false },
+        {
+          dryRun: q.dryRun ?? true,
+          updateOpening: q.updateOpening ?? false,
+          masterListId: q.asNew ? undefined : q.masterListId,
+          newList: newList && {
+            cdcNo: newList.cdcNo ?? null,
+            issueDate: newList.issueDate ?? null,
+            expireDate: newList.expireDate ?? null,
+            remark: newList.remark ?? null,
+          },
+        },
         req,
       ),
     );

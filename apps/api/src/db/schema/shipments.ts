@@ -114,6 +114,11 @@ export const shipments = pgTable(
     coNumber: text('co_number'),
     coStatus: text('co_status'),
 
+    /** Imports: the client's CDC master list this shipment cuts stock from (old or new licence). */
+    cdcMasterListId: uuid('cdc_master_list_id').references(() => cdcMasterLists.id, {
+      onDelete: 'restrict',
+    }),
+
     remark: text('remark'),
     createdById: uuid('created_by_id').references(() => users.id, { onDelete: 'set null' }),
     updatedById: uuid('updated_by_id').references(() => users.id, { onDelete: 'set null' }),
@@ -351,7 +356,39 @@ export const customsDeclarations = pgTable(
   ],
 );
 
-/** CDC master list item (one list per client). */
+/**
+ * A client's CDC master list (QIP licence): its CDC no., issue and expire date. A client can hold
+ * an old list and its renewal; an import shipment picks the one it cuts stock from
+ * (cdc_current_list(client, date) in SQL picks the one valid on a date, else the newest).
+ */
+export const cdcMasterLists = pgTable(
+  'cdc_master_lists',
+  {
+    id: id(),
+    clientId: uuid('client_id')
+      .notNull()
+      .references(() => clients.id, { onDelete: 'restrict' }),
+    cdcNo: text('cdc_no'),
+    issueDate: date('issue_date'),
+    expireDate: date('expire_date'),
+    remark: text('remark'),
+    createdById: uuid('created_by_id').references(() => users.id, { onDelete: 'set null' }),
+    ...timestamps,
+    ...softDelete,
+  },
+  (t) => [
+    index('cdc_master_lists_client_idx').on(t.clientId),
+    uniqueIndex('cdc_master_lists_client_cdc_no_unique')
+      .on(t.clientId, sql`upper(${t.cdcNo})`)
+      .where(sql`${t.deletedAt} IS NULL AND ${t.cdcNo} IS NOT NULL`),
+    check(
+      'cdc_master_lists_dates',
+      sql`${t.expireDate} IS NULL OR ${t.issueDate} IS NULL OR ${t.expireDate} >= ${t.issueDate}`,
+    ),
+  ],
+);
+
+/** CDC master list item. */
 export const cutStockItems = pgTable(
   'cut_stock_items',
   {
@@ -359,6 +396,13 @@ export const cutStockItems = pgTable(
     clientId: uuid('client_id')
       .notNull()
       .references(() => clients.id, { onDelete: 'restrict' }),
+    /**
+     * Its master list. NOT NULL in the database: left out, a trigger puts the item on its
+     * client's current list (made from the client's CDC no. when it has none).
+     */
+    masterListId: uuid('master_list_id').references(() => cdcMasterLists.id, {
+      onDelete: 'restrict',
+    }),
     lineNo: integer('line_no').notNull(),
     /** "Declare" column of the master list, e.g. I-1, III-195. */
     declareRef: text('declare_ref').notNull(),
@@ -377,9 +421,10 @@ export const cutStockItems = pgTable(
     ...softDelete,
   },
   (t) => [
-    uniqueIndex('cut_stock_items_client_ref_unique').on(t.clientId, t.declareRef),
-    uniqueIndex('cut_stock_items_client_name_unique').on(t.clientId, sql`upper(${t.name})`),
+    uniqueIndex('cut_stock_items_list_ref_unique').on(t.masterListId, t.declareRef),
+    uniqueIndex('cut_stock_items_list_name_unique').on(t.masterListId, sql`upper(${t.name})`),
     index('cut_stock_items_client_idx').on(t.clientId),
+    index('cut_stock_items_list_idx').on(t.masterListId),
     check('cut_stock_items_qty_non_negative', sql`qty >= 0`),
   ],
 );

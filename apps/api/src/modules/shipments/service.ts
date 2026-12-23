@@ -26,6 +26,7 @@ import {
   accountingRecords,
   cargoInvoiceLines,
   cargoInvoices,
+  cdcMasterLists,
   clients,
   consignees,
   containers,
@@ -454,6 +455,7 @@ export async function getShipment(id: string): Promise<ShipmentDetail> {
     coForm: r.coForm,
     coNumber: r.coNumber,
     coStatus: r.coStatus,
+    cdcMasterListId: r.cdcMasterListId,
     remark: r.remark,
     containers: ctrs.map((c) => ({
       id: c.id,
@@ -550,7 +552,44 @@ async function assertReferences(tx: Tx, input: ShipmentInputParsed, isNew: boole
     if (found.length !== new Set(portIds).size)
       throw businessRule('A selected port does not exist');
   }
+  await resolveCdcMasterList(tx, input);
   return client;
+}
+
+/**
+ * An import cuts stock from one of its client's CDC master lists: the one picked on the plan,
+ * else the one valid on its first invoice date (or arrival), else the newest. An export cuts
+ * none; a list picked on it is the CDC its Invoice + Packing List prints (none = by ETD).
+ */
+async function resolveCdcMasterList(tx: Tx, input: ShipmentInputParsed): Promise<void> {
+  if (input.cdcMasterListId) {
+    const [l] = await tx
+      .select({ id: cdcMasterLists.id })
+      .from(cdcMasterLists)
+      .where(
+        and(
+          eq(cdcMasterLists.id, input.cdcMasterListId),
+          eq(cdcMasterLists.clientId, input.clientId),
+          isNull(cdcMasterLists.deletedAt),
+        ),
+      );
+    if (!l) throw businessRule("The selected CDC master list is not one of this client's lists");
+    return;
+  }
+  if (input.direction !== 'IMPORT') {
+    input.cdcMasterListId = null;
+    return;
+  }
+  const on =
+    input.invoices.find((i) => i.invoiceDate)?.invoiceDate ??
+    input.ata ??
+    input.eta ??
+    new Date().toISOString().slice(0, 10);
+  const [r] = await queryRows<{ id: string | null }>(
+    tx,
+    sql`SELECT cdc_current_list(${input.clientId}, ${on}::date) AS id`,
+  );
+  input.cdcMasterListId = r?.id ?? null;
 }
 
 /** The shipment's status under its client's completion rule (the input's uses the default). */
@@ -580,9 +619,13 @@ type LineStock = { cutStockItemId: string; overrideReason: string | null };
  */
 async function checkCutStock(tx: Tx, clientId: string, input: ShipmentInputParsed, actor: Actor) {
   const out = new Map<string, LineStock>();
-  if (input.direction !== 'IMPORT' || !input.invoices.some((inv) => inv.lines.some((l) => l.cdcNo)))
+  if (
+    input.direction !== 'IMPORT' ||
+    !input.cdcMasterListId ||
+    !input.invoices.some((inv) => inv.lines.some((l) => l.cdcNo))
+  )
     return out;
-  // Lock the client's items so concurrent imports are serialised.
+  // Lock the list's items so concurrent imports are serialised.
   const items = await tx
     .select({
       id: cutStockItems.id,
@@ -590,7 +633,13 @@ async function checkCutStock(tx: Tx, clientId: string, input: ShipmentInputParse
       declareRef: cutStockItems.declareRef,
     })
     .from(cutStockItems)
-    .where(and(eq(cutStockItems.clientId, clientId), isNull(cutStockItems.deletedAt)))
+    .where(
+      and(
+        eq(cutStockItems.clientId, clientId),
+        eq(cutStockItems.masterListId, input.cdcMasterListId),
+        isNull(cutStockItems.deletedAt),
+      ),
+    )
     .for('update');
   const byKey = new Map(items.map((i) => [cdcKey(i.declareRef), i]));
   const balances = await queryRows<{ item_id: string; balance: string }>(

@@ -18,6 +18,8 @@ import {
   type BillingShipmentRow,
   type BillingStage,
   type BillingStatement,
+  type CarriedGroup,
+  type CarryCandidate,
   type OfficialReceipt,
   type Paginated,
   type StatementKind,
@@ -99,12 +101,136 @@ interface LedgerPart {
   dnTotal: string;
   /** Approved through Broker Payments: its numbers are for documents made here, not typed ones. */
   fromChea: boolean;
+  /** A typed number carried to another month's statement (YYYY-MM). */
+  invStatementMonth: string | null;
+  disStatementMonth: string | null;
+  dnStatementMonth: string | null;
 }
 interface DocPart extends BillingDocSlot {
   recordId: string | null;
   hbl: string | null;
   containerNo: string | null;
   reference: string | null;
+  /** Carried to this statement month (YYYY-MM), else null. */
+  statementMonth: string | null;
+}
+
+/** A document read with the month it belongs to and its shipment, for carrying. */
+interface CarryPart extends DocPart {
+  manual: boolean;
+  fromMonth: string;
+  declareNo: string | null;
+  shipHbl: string | null;
+  shipContainer: string | null;
+  /** An export by CY/CY: its container identifies it on a statement, not a house bill. */
+  cy: boolean;
+}
+
+/**
+ * A client's tax invoices, DIS and debit notes with the month each belongs to (its ledger
+ * entry's month, or its own date's for one tied to no shipment) and its shipment.
+ */
+const carryParts = (clientId: string, where: SQL) => {
+  const part = (type: BillingPackType, table: string, no: string, date: string, ref: string) => sql`
+    SELECT ${type} AS type, t.id, t.${sql.raw(no)} AS number, to_char(t.${sql.raw(date)}, 'YYYY-MM-DD') AS date,
+           t.status::text AS status, t.total::text AS total, t.accounting_record_id AS "recordId",
+           t.hbl, t.container_no AS "containerNo", ${sql.raw(ref)} AS reference, t.created_at,
+           (t.revised_at IS NOT NULL) AS revised, (t.excluded_from_statement_at IS NOT NULL) AS excluded,
+           to_char(t.statement_month, 'YYYY-MM') AS "statementMonth",
+           to_char(CASE WHEN a.id IS NOT NULL THEN ${LEDGER_DATE} ELSE t.${sql.raw(date)} END, 'YYYY-MM') AS "fromMonth",
+           d.declare_no AS "declareNo", s.hbl_no AS "shipHbl",
+           (SELECT k.container_no FROM containers k WHERE k.shipment_id = s.id ORDER BY k.sort_order LIMIT 1) AS "shipContainer",
+           (s.direction = 'EXPORT' AND s.transport_mode = 'SEA' AND s.load_type = 'FCL') AS cy, false AS manual
+    FROM ${sql.raw(table)} t
+    LEFT JOIN accounting_records a ON a.id = t.accounting_record_id
+    LEFT JOIN customs_declarations d ON d.id = a.declaration_id
+    LEFT JOIN shipments s ON s.id = d.shipment_id
+    WHERE t.client_id = ${clientId} AND t.status <> 'VOID'`;
+  // A number typed in the Monthly Ledger with no issued document behind it (the Excel days).
+  const typed = (
+    type: BillingPackType,
+    no: string,
+    total: string,
+    table: string,
+    prefix: string,
+  ) => sql`
+    SELECT ${type} AS type, a.id, a.${sql.raw(no)} AS number, to_char(a.inv_date, 'YYYY-MM-DD') AS date,
+           'ISSUED' AS status, (${sql.raw(total)})::text AS total, a.id AS "recordId",
+           NULL::text AS hbl, NULL::text AS "containerNo", NULL::text AS reference, a.created_at,
+           false AS revised, false AS excluded,
+           to_char(a.${sql.raw(prefix)}_statement_month, 'YYYY-MM') AS "statementMonth",
+           to_char(${LEDGER_DATE}, 'YYYY-MM') AS "fromMonth",
+           d.declare_no AS "declareNo", s.hbl_no AS "shipHbl",
+           (SELECT k.container_no FROM containers k WHERE k.shipment_id = s.id ORDER BY k.sort_order LIMIT 1) AS "shipContainer",
+           (s.direction = 'EXPORT' AND s.transport_mode = 'SEA' AND s.load_type = 'FCL') AS cy, true AS manual
+    FROM accounting_records a
+    LEFT JOIN customs_declarations d ON d.id = a.declaration_id
+    LEFT JOIN shipments s ON s.id = d.shipment_id
+    WHERE a.client_id = ${clientId} AND a.${sql.raw(no)} IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM credit_notes cn WHERE cn.accounting_record_id = a.id AND cn.status <> 'VOID')
+      AND NOT EXISTS (SELECT 1 FROM ${sql.raw(table)} t WHERE t.accounting_record_id = a.id
+                        AND (t.status = 'ISSUED' OR (t.status = 'DRAFT' AND t.total > 0)))`;
+  return queryRows<CarryPart>(
+    db,
+    sql`SELECT * FROM (
+      ${part('tax-invoices', 'tax_invoices', 'invoice_no', 'invoice_date', 'NULL::text')}
+      UNION ALL ${part('disbursements', 'disbursements', 'dis_no', 'dis_date', 't.reference')}
+      UNION ALL ${part('debit-notes', 'debit_notes', 'dn_no', 'dn_date', 't.reference')}
+      UNION ALL ${typed('tax-invoices', 'inv_no', 'a.inv_revenue + a.vat', 'tax_invoices', 'inv')}
+      UNION ALL ${typed('disbursements', 'dis_no', 'a.dis_total', 'disbursements', 'dis')}
+      UNION ALL ${typed('debit-notes', 'dn_no', 'a.dn_total', 'debit_notes', 'dn')}
+    ) x WHERE ${where}
+    ORDER BY date, CASE type WHEN 'tax-invoices' THEN 0 WHEN 'disbursements' THEN 1 ELSE 2 END,
+             number NULLS LAST, created_at`,
+  );
+};
+
+/** Carried documents by shipment (or alone, when tied to none), in date order. */
+function carryGroups(parts: CarryPart[], slot: (d: DocPart) => BillingDocSlot): CarriedGroup[] {
+  const groups = new Map<string, CarriedGroup>();
+  for (const d of parts) {
+    const key = d.recordId ?? d.id;
+    const g = groups.get(key) ?? {
+      key,
+      recordId: d.recordId,
+      fromMonth: d.fromMonth,
+      declareNo: d.declareNo,
+      // As on the statement: an export by CY/CY by its container, anything else by its BL / HBL.
+      ref:
+        (d.cy
+          ? (realRef(d.containerNo) ?? realRef(d.shipContainer))
+          : (realRef(d.hbl) ?? realRef(d.shipHbl))) ?? realRef(d.reference),
+      docs: [],
+    };
+    g.docs.push(slot(d));
+    groups.set(key, g);
+  }
+  return [...groups.values()];
+}
+
+/**
+ * Issued documents of months before `month` that are on their own month's statement, which
+ * can be carried onto `month`'s (newest first).
+ */
+export async function carryCandidates(clientId: string, month: string): Promise<CarryCandidate[]> {
+  await loadClient(clientId);
+  const parts = await carryParts(
+    clientId,
+    sql`(x.status = 'ISSUED' OR (x.status = 'DRAFT' AND x.total::numeric > 0))
+        AND x."statementMonth" IS NULL AND x."fromMonth" < ${month}`,
+  );
+  const slot = (d: DocPart): BillingDocSlot => ({
+    id: d.id,
+    type: d.type,
+    number: d.number,
+    date: d.date,
+    status: d.status,
+    total: d.total,
+    revised: !!d.revised,
+    excluded: !!d.excluded,
+    manual: (d as CarryPart).manual || undefined,
+  });
+  return carryGroups(parts, slot).reverse();
 }
 
 const RECEIPT_COLUMNS = sql`
@@ -139,6 +265,9 @@ export async function clientMonth(clientId: string, month: string): Promise<Bill
            a.inv_no AS "invNo", a.dis_no AS "disNo", a.dn_no AS "dnNo", a.inv_revenue::text AS "invRevenue",
            a.vat::text AS vat, a.dis_total::text AS "disTotal", a.dn_total::text AS "dnTotal",
            EXISTS (SELECT 1 FROM credit_notes cn WHERE cn.accounting_record_id = a.id AND cn.status <> 'VOID') AS "fromChea",
+           to_char(a.inv_statement_month, 'YYYY-MM') AS "invStatementMonth",
+           to_char(a.dis_statement_month, 'YYYY-MM') AS "disStatementMonth",
+           to_char(a.dn_statement_month, 'YYYY-MM') AS "dnStatementMonth",
            (a.kind = 'SERVICE' AND d.declare_date >= ${DECLARE_MONTH_FROM}::date
              AND NOT EXISTS (SELECT 1 FROM accounting_records g WHERE g.declaration_id = a.declaration_id AND g.kind = 'AGENCY')
              AND (SELECT count(*) FROM disbursements t WHERE t.accounting_record_id = a.id AND t.status = 'ISSUED') = 1
@@ -161,7 +290,8 @@ export async function clientMonth(clientId: string, month: string): Promise<Bill
            t.status::text AS status, t.total::text AS total, t.accounting_record_id AS "recordId",
            t.hbl, t.container_no AS "containerNo", ${sql.raw(ref)} AS reference, t.created_at,
            (t.revised_at IS NOT NULL) AS revised,
-           (t.excluded_from_statement_at IS NOT NULL) AS excluded
+           (t.excluded_from_statement_at IS NOT NULL) AS excluded,
+           to_char(t.statement_month, 'YYYY-MM') AS "statementMonth"
     FROM ${sql.raw(table)} t
     WHERE t.client_id = ${clientId} AND t.status <> 'VOID'
       AND (${linked} OR (t.accounting_record_id IS NULL AND ${inMonth(sql.raw(`t.${date}`), month)}))`;
@@ -189,7 +319,13 @@ export async function clientMonth(clientId: string, month: string): Promise<Bill
     total: d.total,
     revised: !!d.revised,
     excluded: !!d.excluded,
+    carriedTo: d.statementMonth && d.statementMonth !== month ? d.statementMonth : null,
+    manual: (d as Partial<CarryPart>).manual || undefined,
   });
+  // Documents of earlier months carried onto this month's statement.
+  const carried = (
+    await carryParts(clientId, sql`x."statementMonth" = ${month} AND x."fromMonth" <> ${month}`)
+  ).filter((d) => !docs.some((o) => o.id === d.id));
   const byRecord = new Map<string, DocPart[]>();
   const others: DocPart[] = [];
   for (const d of docs) {
@@ -206,12 +342,25 @@ export async function clientMonth(clientId: string, month: string): Promise<Bill
       disbursements: [l.disNo, toCents(l.disTotal)],
       'debit-notes': [l.dnNo, toCents(l.dnTotal)],
     };
-    const manual = emptyByType<{ number: string; total: string } | null>(() => null);
+    const manual = emptyByType<{ number: string; total: string; carriedTo?: string | null } | null>(
+      () => null,
+    );
+    const typedMonth: Record<BillingPackType, string | null> = {
+      'tax-invoices': l.invStatementMonth,
+      disbursements: l.disStatementMonth,
+      'debit-notes': l.dnStatementMonth,
+    };
     for (const type of BILLING_PACK_TYPES) {
       const [number, cents] = typed[type];
       // A number typed in the ledger for a document made outside the system (the Excel days).
-      if (number && !l.fromChea && !docsByType[type].some((d) => d.status === 'ISSUED'))
-        manual[type] = { number, total: money(cents) };
+      if (number && !l.fromChea && !docsByType[type].some((d) => d.status === 'ISSUED')) {
+        const away = typedMonth[type];
+        manual[type] = {
+          number,
+          total: money(cents),
+          ...(away && away !== month ? { carriedTo: away } : {}),
+        };
+      }
     }
     const numbered = BILLING_PACK_TYPES.some((t) => typed[t][0]);
     const none = emptyByType(() => false);
@@ -243,8 +392,11 @@ export async function clientMonth(clientId: string, month: string): Promise<Bill
   // Issued documents and drafts (marked DRAFT, so a month can be printed for checking first).
   // A $0.00 draft has nothing to bill yet and stays off.
   // One excluded from the statement (⋯ → Exclude from statement) stays off it.
+  // One carried to another month's statement is listed there instead.
   const billable = (d: DocPart) =>
-    !d.excluded && (d.status === 'ISSUED' || (d.status === 'DRAFT' && toCents(d.total) > 0));
+    !d.excluded &&
+    !(d.statementMonth && d.statementMonth !== month) &&
+    (d.status === 'ISSUED' || (d.status === 'DRAFT' && toCents(d.total) > 0));
   const issued = (list: DocPart[], type: BillingPackType) =>
     list.filter((d) => d.type === type && billable(d));
   const isDraft = (list: DocPart[]) => list.some((d) => d.status === 'DRAFT');
@@ -262,14 +414,16 @@ export async function clientMonth(clientId: string, month: string): Promise<Bill
     const ref = refOf(r, [...inv, ...dis]);
     const invPart = inv.length
       ? { nos: inv.map((d) => d.number), cents: inv.reduce((s, d) => s + toCents(d.total), 0) }
-      : r.manual['tax-invoices'] && {
+      : r.manual['tax-invoices'] &&
+        !r.manual['tax-invoices'].carriedTo && {
           nos: [r.manual['tax-invoices'].number],
           cents: toCents(r.manual['tax-invoices'].total),
           manual: true,
         };
     const disPart = dis.length
       ? { nos: dis.map((d) => d.number), cents: dis.reduce((s, d) => s + toCents(d.total), 0) }
-      : r.manual.disbursements && {
+      : r.manual.disbursements &&
+        !r.manual.disbursements.carriedTo && {
           nos: [r.manual.disbursements.number],
           cents: toCents(r.manual.disbursements.total),
           manual: true,
@@ -305,7 +459,7 @@ export async function clientMonth(clientId: string, month: string): Promise<Bill
         draft: dn.status === 'DRAFT',
         cents: toCents(dn.total),
       });
-    if (!dns.length && r.manual['debit-notes'])
+    if (!dns.length && r.manual['debit-notes'] && !r.manual['debit-notes'].carriedTo)
       dnLines.push({
         date: r.invDate,
         invNo: null,
@@ -336,7 +490,50 @@ export async function clientMonth(clientId: string, month: string): Promise<Bill
     };
     (d.type === 'debit-notes' ? dnLines : invLines).push(line);
   }
+  // Carried from earlier months: one line per shipment (tax invoice + DIS), its debit notes
+  // on the debit note statement, after the month's own lines.
+  const carriedIn = carryGroups(carried, slot);
+  for (const g of carriedIn) {
+    const own = carried.filter((d) => (d.recordId ?? d.id) === g.key && (d.manual || billable(d)));
+    const of = (type: BillingPackType) => own.filter((d) => d.type === type);
+    const inv = of('tax-invoices');
+    const dis = of('disbursements');
+    if (inv.length || dis.length) {
+      const invC = inv.reduce((t, d) => t + toCents(d.total), 0);
+      const disC = dis.reduce((t, d) => t + toCents(d.total), 0);
+      invLines.push({
+        date: inv[0]?.date ?? dis[0]!.date,
+        invNo: inv.length ? inv.map((d) => d.number).join(', ') : null,
+        disNo: dis.length ? dis.map((d) => d.number).join(', ') : null,
+        dnNo: null,
+        ref: g.ref ?? g.declareNo,
+        amount: money(invC + disC),
+        invAmount: inv.length ? money(invC) : null,
+        disAmount: dis.length ? money(disC) : null,
+        manual: [...inv, ...dis].some((d) => d.manual),
+        draft: [...inv, ...dis].some((d) => d.status === 'DRAFT'),
+        carriedFrom: g.fromMonth,
+        cents: invC + disC,
+      });
+    }
+    for (const dn of of('debit-notes'))
+      dnLines.push({
+        date: dn.date,
+        invNo: null,
+        disNo: null,
+        dnNo: dn.number,
+        ref: g.ref ?? g.declareNo,
+        amount: dn.total,
+        invAmount: null,
+        disAmount: null,
+        manual: dn.manual,
+        draft: dn.status === 'DRAFT',
+        carriedFrom: g.fromMonth,
+        cents: toCents(dn.total),
+      });
+  }
   const byDate = (a: StatementLine, b: StatementLine) =>
+    Number(!!a.carriedFrom) - Number(!!b.carriedFrom) ||
     a.date.localeCompare(b.date) ||
     (a.invNo ?? a.disNo ?? a.dnNo ?? '').localeCompare(b.invNo ?? b.disNo ?? b.dnNo ?? '');
   const statement = (
@@ -396,6 +593,7 @@ export async function clientMonth(clientId: string, month: string): Promise<Bill
     amountColumns: amountColumns(client.code, month),
     rows: rows.map(({ _docs, _cy, ...r }) => r),
     others: others.map((d) => ({ ...slot(d), reference: d.reference })),
+    carriedIn,
     statements,
     summary: {
       shipments: rows.length,
@@ -426,6 +624,9 @@ export async function overview(month: string, clientIds?: string[]): Promise<Bil
         UNION ${loose('disbursements', 'dis_date')}
         UNION ${loose('debit_notes', 'dn_date')}
         UNION SELECT client_id FROM official_receipts WHERE period_month = ${`${month}-01`}::date
+        UNION SELECT client_id FROM tax_invoices WHERE statement_month = ${`${month}-01`}::date AND status <> 'VOID'
+        UNION SELECT client_id FROM disbursements WHERE statement_month = ${`${month}-01`}::date AND status <> 'VOID'
+        UNION SELECT client_id FROM debit_notes WHERE statement_month = ${`${month}-01`}::date AND status <> 'VOID'
       ) x ${scoped ? sql`WHERE ${scoped}` : sql``}
     ) ORDER BY c.code`,
   );

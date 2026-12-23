@@ -11,6 +11,7 @@ import {
   billingDraftsInputSchema,
   billingIssueInputSchema,
   billingMonthQuerySchema,
+  carryDocsSchema,
   clearFeePaymentInputSchema,
   clearFeePaymentsQuerySchema,
   clearFeePaymentUpdateSchema,
@@ -449,6 +450,25 @@ accountingRouter.get('/billing/:clientId', async (req, res) => {
   const { month } = parse(billingMonthQuerySchema, req.query);
   res.json(await billing.clientMonth(clientId, month));
 });
+/** Issued documents of earlier months that can be carried onto this month's statement. */
+accountingRouter.get('/billing/:clientId/carry-candidates', async (req, res) => {
+  const { clientId } = parse(clientParam, req.params);
+  assertClientVisible(req, clientId, 'Client');
+  const { month } = parse(billingMonthQuerySchema, req.query);
+  res.json(await billing.carryCandidates(clientId, month));
+});
+/** Carry documents onto a later month's statement, or (month null) back onto their own. */
+accountingRouter.post(
+  '/billing/:clientId/carry',
+  requirePermission('accounting:write'),
+  async (req, res) => {
+    const { clientId } = parse(clientParam, req.params);
+    assertClientVisible(req, clientId, 'Client');
+    const { month, docs: list } = parse(carryDocsSchema, req.body);
+    await docs.setStatementMonth(clientId, month, list, req);
+    res.json({ month, count: list.length });
+  },
+);
 /** Everything to print the month's pack: issued documents in full, statements, receipts. */
 accountingRouter.get('/billing/:clientId/pack', async (req, res) => {
   const { clientId } = parse(clientParam, req.params);

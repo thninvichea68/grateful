@@ -20,10 +20,16 @@ import g from './CutStockItemModal.module.css';
 export function CutStockItemModal({
   itemId,
   clientId,
+  masterListId,
+  listLabel,
   onClose,
 }: {
   itemId: string | null;
   clientId: string;
+  /** New items go on this master list (else the client's current one). */
+  masterListId?: string | undefined;
+  /** The new item's list, as shown in the subtitle. */
+  listLabel?: string | undefined;
   onClose: () => void;
 }) {
   const { can } = useAuth();
@@ -51,6 +57,7 @@ export function CutStockItemModal({
         }
       : {
           clientId,
+          masterListId: masterListId ?? '',
           declareRef: '',
           category: 'MACHINERY_EQUIPMENT',
           name: '',
@@ -70,7 +77,7 @@ export function CutStockItemModal({
 
   const onSubmit = handleSubmit(async (v) => {
     if (itemId) {
-      const { clientId: _c, ...patch } = v;
+      const { clientId: _c, masterListId: _m, ...patch } = v;
       await save.mutateAsync({ id: itemId, body: patch });
       toast('Item saved.');
     } else {
@@ -138,10 +145,11 @@ export function CutStockItemModal({
               {fmtNum(d.balance)} {d.unit}
             </b>{' '}
             ({fmtPct(d.balancePct)}) ·{' '}
-            <Pill tone={d.condition === 'OK' ? 'completed' : 'exception'}>{d.condition}</Pill>
+            <Pill tone={d.condition === 'OK' ? 'completed' : 'exception'}>{d.condition}</Pill> · CDC{' '}
+            {d.cdcNo ?? '(no CDC no.)'}
           </>
         ) : (
-          'New items start with the opening imported quantity you enter.'
+          `${listLabel ? `Goes on ${listLabel}. ` : ''}New items start with the opening imported quantity you enter.`
         )
       }
     >

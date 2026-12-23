@@ -24,3 +24,18 @@ export const LEDGER_DATE = sql`(CASE WHEN a.kind = 'AGENCY' THEN a.inv_date
 /** LEDGER_DATE of a SERVICE row, worked out in code (YYYY-MM-DD strings). */
 export const serviceLedgerDate = (declareDate: string, invDate: string): string =>
   declareDate >= DECLARE_MONTH_FROM ? declareDate : invDate;
+
+/**
+ * From this ledger month on, a shipment billed without a tax invoice (DIS only, or DIS + DN;
+ * an agency / THC DIS too) is dated the last working day of its ledger month, so its documents
+ * close the month after the invoiced ones (the accountant's workbook).
+ */
+export const MONTH_END_FROM = '2026-12-01';
+
+/** The last Monday–Friday of a date's month (YYYY-MM-DD): a Saturday 31st gives Friday 30th. */
+export function lastWeekdayOfMonth(date: string): string {
+  const [y, m] = date.split('-').map(Number);
+  const d = new Date(Date.UTC(y!, m!, 0));
+  while (d.getUTCDay() === 0 || d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}

@@ -372,6 +372,121 @@ describe('client billing: a client month', () => {
     expect(m.statements.INVOICE.total).toBe('1123.45');
   });
 
+  it('carries a forgotten document onto a later month statement, and back', async () => {
+    // August: billed in full; September: one shipment of its own.
+    const aug = await shipment(b.jr.id, 'E 250001', '2026-08-12', { hbl: 'COSU6464000001' });
+    const inv = await issued('tax-invoices', aug);
+    const dis = await issued('disbursements', aug);
+    const dn = await issued('debit-notes', aug);
+    const sep = await shipment(b.jr.id, 'E 266001', '2026-09-09', { hbl: 'COSU6464270110' });
+    await issued('tax-invoices', sep);
+
+    // September offers August's documents, grouped by shipment.
+    const cand = await acc('get', `/billing/${b.jr.id}/carry-candidates`, {
+      query: { month: '2026-09' },
+    });
+    expect(cand.status).toBe(200);
+    expect(cand.body).toEqual([
+      expect.objectContaining({ recordId: aug, fromMonth: '2026-08', ref: 'CXDU0250001' }),
+    ]);
+    expect(cand.body[0].docs.map((d: { number: string }) => d.number)).toEqual([
+      inv.number,
+      dis.number,
+      dn.number,
+    ]);
+    // Not to its own month or an earlier one.
+    const back = await acc('post', `/billing/${b.jr.id}/carry`, {
+      body: { month: '2026-08', docs: [{ type: 'tax-invoices', id: inv.id }] },
+    });
+    expect(back.status).toBe(422);
+
+    // Carry the tax invoice and DIS: on September's statement after its own line, off August's.
+    const carry = await acc('post', `/billing/${b.jr.id}/carry`, {
+      body: {
+        month: '2026-09',
+        docs: [
+          { type: 'tax-invoices', id: inv.id },
+          { type: 'disbursements', id: dis.id },
+        ],
+      },
+    });
+    expect(carry.status).toBe(200);
+    let m = (await month(b.jr.id, '2026-09')).body;
+    expect(m.statements.INVOICE.lines.map((l: { invNo: string }) => l.invNo)).toEqual([
+      'GS26-002',
+      inv.number,
+    ]);
+    expect(m.statements.INVOICE.lines[1]).toMatchObject({
+      disNo: dis.number,
+      carriedFrom: '2026-08',
+      ref: 'CXDU0250001', // an export by CY/CY: its container, as on the statement
+    });
+    expect(m.carriedIn).toEqual([expect.objectContaining({ recordId: aug, fromMonth: '2026-08' })]);
+    let a = (await month(b.jr.id, '2026-08')).body;
+    expect(a.statements.INVOICE.lines).toEqual([]);
+    expect(a.rows[0].docs['tax-invoices'][0].carriedTo).toBe('2026-09');
+    // The debit note stays on August's.
+    expect(a.statements.DEBIT_NOTE.lines.map((l: { dnNo: string }) => l.dnNo)).toEqual([dn.number]);
+
+    // Back on August's statement.
+    await acc('post', `/billing/${b.jr.id}/carry`, {
+      body: {
+        month: null,
+        docs: [
+          { type: 'tax-invoices', id: inv.id },
+          { type: 'disbursements', id: dis.id },
+        ],
+      },
+    });
+    m = (await month(b.jr.id, '2026-09')).body;
+    expect(m.carriedIn).toEqual([]);
+    a = (await month(b.jr.id, '2026-08')).body;
+    expect(a.statements.INVOICE.lines).toHaveLength(1);
+  });
+
+  it('carries numbers typed in the ledger (made in Excel) onto a later statement', async () => {
+    const aug = await shipment(b.jr.id, 'E 256765', '2026-08-26', {
+      hbl: 'OOLU6846647',
+      ledger: { invNo: 'GS26-352', disNo: 'DIS391', invRevenue: '242', disTotal: '505.5' },
+    });
+    const cand = (
+      await acc('get', `/billing/${b.jr.id}/carry-candidates`, { query: { month: '2026-11' } })
+    ).body;
+    expect(cand[0].docs).toEqual([
+      expect.objectContaining({ type: 'tax-invoices', id: aug, number: 'GS26-352', manual: true }),
+      expect.objectContaining({
+        type: 'disbursements',
+        id: aug,
+        number: 'DIS391',
+        total: '505.50',
+      }),
+    ]);
+    const res = await acc('post', `/billing/${b.jr.id}/carry`, {
+      body: {
+        month: '2026-11',
+        docs: [
+          { type: 'tax-invoices', id: aug, manual: true },
+          { type: 'disbursements', id: aug, manual: true },
+        ],
+      },
+    });
+    expect(res.status).toBe(200);
+    const nov = (await month(b.jr.id, '2026-11')).body;
+    expect(nov.statements.INVOICE.lines).toEqual([
+      expect.objectContaining({
+        invNo: 'GS26-352',
+        disNo: 'DIS391',
+        ref: 'CXDU0256765',
+        amount: '771.70',
+        manual: true,
+        carriedFrom: '2026-08',
+      }),
+    ]);
+    const a = (await month(b.jr.id, '2026-08')).body;
+    expect(a.statements.INVOICE.lines).toEqual([]);
+    expect(a.rows[0].manual['tax-invoices'].carriedTo).toBe('2026-11');
+  });
+
   it('automatic numbers continue after numbers typed in the ledger', async () => {
     await shipment(b.jr.id, 'E 264562', '2026-09-02', {
       ledger: { invNo: 'GS26-001', disNo: 'DIS001', dnNo: 'JR2609001' },

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { SHIPMENT_STATUS_LABEL, type ShipmentStatus } from '@gs/shared';
 import { useAuth } from '../auth/AuthProvider';
 import { useLookups, useShipmentColumnValues, useShipments } from '../features/hooks';
@@ -17,6 +17,7 @@ import { fmtDate } from '../lib/format';
 import { BASE_COLUMNS, EXPANDED_COLUMNS, type PlanColumn } from './plans/columns';
 import { PlansFilter, type PlansFilterValue } from './plans/PlansFilter';
 import { PlansMoreMenu } from './plans/PlansMoreMenu';
+import { rememberPlansList } from './plans/lastPlansList';
 
 const PREFS = 'gs:plans-view';
 const columnsFor = (expand: boolean, direction: 'IMPORT' | 'EXPORT') =>
@@ -45,6 +46,9 @@ export function ShippingPlansPage({ direction }: { direction: 'IMPORT' | 'EXPORT
   const [prefs, setPrefs] = useState(readPrefs);
   const [exporting, setExporting] = useState(false);
   const header = useHeaderFilters(params, setParams);
+  // Remember this list (direction, client, month, search, page…) for the shipment's Back.
+  const { pathname, search } = useLocation();
+  useEffect(() => rememberPlansList(pathname, search), [pathname, search]);
 
   // A plain visit (sidebar, or only direction/sort in the link) opens on this month.
   // Links that bring a search, client or status keep every month so their counts match.

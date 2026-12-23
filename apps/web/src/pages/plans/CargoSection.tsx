@@ -10,10 +10,11 @@ import {
   type ImportCargoExcelParseResult,
 } from '@gs/shared';
 import { useAuth } from '../../auth/AuthProvider';
-import { useCutStock } from '../../features/hooks';
+import { useCdcMasterLists, useCutStock } from '../../features/hooks';
+import { cdcListLabel, listState, todayIso } from '../cutstock/masterLists';
 import { downloadFile, uploadFile } from '../../lib/files';
 import { ApiError } from '../../lib/api';
-import { fmtNum } from '../../lib/format';
+import { fmtDateFull, fmtNum } from '../../lib/format';
 import { FieldError, Modal } from '../../components/ui';
 import { NumberInput } from '../../components/NumberInput';
 import { icons } from '../../layout/icons';
@@ -218,7 +219,27 @@ export function CargoSection({
   const clientId = useWatch({ control, name: 'clientId' });
   const pkgUnit = useWatch({ control, name: 'quantityUnit' }) || 'PKGS';
   const cargoQuantity = useWatch({ control, name: 'quantity' });
-  const cut = useCutStock({ clientId, pageSize: 500, sort: 'lineNo' }, isImport && !!clientId);
+  // The CDC master list: an import cuts stock from it, an export prints its CDC no. on the
+  // Invoice + Packing List. Not picked, the server takes the one valid on the import's first
+  // invoice date (the export's ETD), else the newest.
+  const lists = useCdcMasterLists(clientId);
+  const pickedList = useWatch({ control, name: 'cdcMasterListId' });
+  const etd = useWatch({ control, name: 'etd' });
+  const firstInvoiceDate =
+    (isImport ? watched?.find((i) => i.invoiceDate)?.invoiceDate : etd) || todayIso();
+  const listData = lists.data ?? [];
+  const autoList = listData.find((l) => listState(l, firstInvoiceDate) === 'ACTIVE') ?? listData[0];
+  const cdcList = listData.find((l) => l.id === pickedList) ?? autoList;
+  // A list of the previous client is dropped when the client changes (back to Auto).
+  useEffect(() => {
+    if (pickedList && lists.data && !lists.data.some((l) => l.id === pickedList))
+      setValue('cdcMasterListId', '', { shouldDirty: true });
+  }, [pickedList, lists.data, setValue]);
+  const listExpired = !!cdcList && listState(cdcList, firstInvoiceDate) === 'EXPIRED';
+  const cut = useCutStock(
+    { clientId, masterListId: cdcList?.id, pageSize: 500, sort: 'lineNo' },
+    isImport && !!clientId && !lists.isLoading,
+  );
   const cdcItems = cut.data?.data ?? [];
   // Each import item's PCS come off its master-list balance. The balance already excludes this
   // shipment's saved items (saving replaces them), so those are added back before the form's.
@@ -276,7 +297,7 @@ export function CargoSection({
         ? await uploadFile<ImportCargoExcelParseResult>(
             '/shipments/parse-import-cargo-excel',
             file,
-            { clientId, shipmentId },
+            { clientId, shipmentId, masterListId: cdcList?.id },
           )
         : await uploadFile<CargoExcelParseResult>('/shipments/parse-cargo-excel', file, {
             clientId,
@@ -419,7 +440,10 @@ export function CargoSection({
                   onClick: () =>
                     void (
                       isImport
-                        ? downloadFile('/shipments/import-cargo-template.xlsx', { clientId })
+                        ? downloadFile('/shipments/import-cargo-template.xlsx', {
+                            clientId,
+                            masterListId: cdcList?.id,
+                          })
                         : downloadFile('/shipments/cargo-template.xlsx')
                     ).catch(() =>
                       setStatus({ text: 'The template could not be downloaded.', warnings: [] }),
@@ -447,6 +471,51 @@ export function CargoSection({
             />
           </div>
         </div>
+        {/* The CDC master list: an import cuts stock from it, an export prints its CDC no. on the
+            Invoice + Packing List. Auto = the list valid on the first invoice date (import) or
+            the ETD (export), else the newest. */}
+        {clientId && (listData.length > 0 || lists.isLoading) && (
+          <div
+            className="form-field-group"
+            style={{ maxWidth: 560, marginBottom: 12 }}
+            title={
+              isImport
+                ? "The CDC master list this shipment's items come from and cut stock from"
+                : 'The CDC no. and issue date printed on the Invoice + Packing List'
+            }
+          >
+            <label htmlFor="cdc-master-list">CDC master list</label>
+            <select
+              id="cdc-master-list"
+              className="form-select-box"
+              disabled={readOnly || lists.isLoading}
+              {...register('cdcMasterListId')}
+            >
+              <option value="">
+                {autoList
+                  ? `Auto: ${cdcListLabel(autoList, firstInvoiceDate)}`
+                  : lists.isLoading
+                    ? 'Loading…'
+                    : 'No CDC master list'}
+              </option>
+              {listData.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {cdcListLabel(l, firstInvoiceDate)}
+                </option>
+              ))}
+            </select>
+            {listExpired && cdcList && (
+              <span
+                className="cargo-status"
+                style={{ color: 'var(--status-exception-fg)', marginTop: 4, display: 'block' }}
+              >
+                This list expired
+                {cdcList.expireDate ? ` on ${fmtDateFull(cdcList.expireDate)}` : ''} — check the CDC
+                before using it.
+              </span>
+            )}
+          </div>
+        )}
         {status?.warnings.length ? (
           <ul
             style={{

@@ -9,6 +9,8 @@ import type {
   BillingOverview,
   BillingPack,
   BillingPackType,
+  CarryCandidate,
+  CarryDocsInput,
   OfficialReceipt,
   Paginated,
   ReceiptInput,
@@ -61,6 +63,31 @@ export function useCreateDrafts(clientId: string) {
   return useMutation({
     mutationFn: (body: BillingDraftsInput) =>
       api<BillingDraftsResult>(`/accounting/billing/${clientId}/drafts`, {
+        method: 'POST',
+        json: body,
+      }),
+    onSuccess: invalidate,
+  });
+}
+
+/** Issued documents of earlier months that can be carried onto `month`'s statement. */
+export function useCarryCandidates(clientId: string, month: string, enabled: boolean) {
+  return useQuery({
+    queryKey: [...KEY, 'billing-carry', clientId, month],
+    queryFn: () =>
+      api<CarryCandidate[]>(`/accounting/billing/${clientId}/carry-candidates`, {
+        query: { month },
+      }),
+    enabled,
+  });
+}
+
+/** Carry documents onto a later month's statement, or (month null) back onto their own. */
+export function useCarryDocs(clientId: string) {
+  const invalidate = useInvalidateBilling();
+  return useMutation({
+    mutationFn: (body: CarryDocsInput) =>
+      api<{ month: string | null; count: number }>(`/accounting/billing/${clientId}/carry`, {
         method: 'POST',
         json: body,
       }),

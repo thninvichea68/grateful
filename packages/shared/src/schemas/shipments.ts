@@ -305,6 +305,8 @@ export const shipmentInputSchema = z
     coForm: optText(30),
     coNumber: optText(60),
     coStatus: optText(30),
+    /** Imports: the CDC master list the shipment cuts stock from; left out = the current one. */
+    cdcMasterListId: optUuid,
     remark: optText(1000),
     containers: containerRows,
     invoices: invoiceRows,
@@ -523,6 +525,8 @@ export interface ShipmentDetail {
   coForm: string | null;
   coNumber: string | null;
   coStatus: string | null;
+  /** Imports: the CDC master list it cuts stock from. */
+  cdcMasterListId: string | null;
   remark: string | null;
   containers: {
     id: string;

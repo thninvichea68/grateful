@@ -168,12 +168,14 @@ interface LedgerNumbers {
   invNo: string | null;
   disNo: string | null;
   dnNo: string | null;
+  /** Numbered after the other documents of its date (accounting_records.number_last). */
+  numberLast: boolean;
 }
 const LEDGER_NUMBERS = sql`
   SELECT a.id, coalesce(d.declare_no, s.reference) AS "declareNo", to_char(d.declare_date, 'YYYY-MM-DD') AS "declareDate",
          to_char(a.inv_date, 'YYYY-MM-DD') AS "invDate", to_char(${LEDGER_DATE}, 'YYYY-MM-DD') AS "ledgerDate",
          a.kind, c.code,
-         a.inv_no AS "invNo", a.dis_no AS "disNo", a.dn_no AS "dnNo"
+         a.inv_no AS "invNo", a.dis_no AS "disNo", a.dn_no AS "dnNo", a.number_last AS "numberLast"
   FROM accounting_records a JOIN customs_declarations d ON d.id = a.declaration_id
   JOIN shipments s ON s.id = d.shipment_id JOIN clients c ON c.id = a.client_id`;
 const FIELD = { INV: 'invNo', DIS: 'disNo', DN: 'dnNo' } as const;
@@ -316,7 +318,8 @@ const HELD_NUMBERS = sql`
  * Keeps every run in ledger-date order (LEDGER_DATE). A shipment approved late with an earlier date takes its
  * slot and the later ones move down: each run's numbers (INV per year, DIS per year, DN per
  * client and month; the period by ledger date) are handed out again in order of the document
- * (INV / DIS) date, then the declare date (same-day documents follow their declare dates),
+ * (INV / DIS) date (an entry marked number_last after the rest of its date), then the
+ * declare date (same-day documents follow their declare dates),
  * then the number held now (same declare date: the order they were numbered in). A
  * tax invoice or DIS made without a shipment (a monthly fee) counts by its own date, so one
  * dated 31 Oct but made on 2 Nov still falls before November's. A run never skips a number
@@ -339,6 +342,8 @@ export async function resequence(tx: Tx, req: Request): Promise<Renumbered[]> {
   type Entry = Omit<Renumbered, 'to' | 'kind'> & {
     date: string;
     order: string;
+    /** Pinned after the other documents of its date (number_last). */
+    last: boolean;
     tie: string;
     seq: number;
   };
@@ -359,6 +364,7 @@ export async function resequence(tx: Tx, req: Request): Promise<Renumbered[]> {
           declareNo: r.declareNo,
           date: r.ledgerDate,
           order: r.invDate,
+          last: r.numberLast,
           tie: r.declareDate,
         });
     }
@@ -370,6 +376,7 @@ export async function resequence(tx: Tx, req: Request): Promise<Renumbered[]> {
           declareNo: d.number,
           date: d.date,
           order: d.date,
+          last: false,
           tie: d.date,
         });
     for (const { p, entries: all } of runs.values()) {
@@ -394,11 +401,12 @@ export async function resequence(tx: Tx, req: Request): Promise<Renumbered[]> {
       entries.sort(
         (a, b) =>
           a.order.localeCompare(b.order) ||
+          Number(a.last) - Number(b.last) ||
           a.tie.localeCompare(b.tie) ||
           a.seq - b.seq ||
           a.declareNo.localeCompare(b.declareNo),
       );
-      entries.forEach(({ date: _d, order: _o, tie: _t, seq, ...e }, i) => {
+      entries.forEach(({ date: _d, order: _o, last: _l, tie: _t, seq, ...e }, i) => {
         if (slots[i] !== seq) changes.push({ ...e, kind, to: p.format(slots[i]!) });
       });
     }

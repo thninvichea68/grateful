@@ -43,6 +43,19 @@ export function BillingSections({ className }: { className?: string }) {
  * With `record`, one shipment row's documents instead: no parts to pick, the same two outputs,
  * and `onPreview` adds "Preview" (the three documents side by side) above them.
  */
+/** One document in a row's menu. */
+export interface PackDoc {
+  key: string;
+  /** "Tax invoice", "Disbursement", "Debit note". */
+  type: string;
+  number: string;
+  /** Left off the month statement; undefined = no statement switch. */
+  excluded?: boolean;
+  onRevise?: () => void;
+  onToggleStatement?: () => void;
+  onDelete?: () => void;
+}
+
 export function PackPrintMenu({
   clientId,
   month,
@@ -50,6 +63,7 @@ export function PackPrintMenu({
   className,
   title,
   onPreview,
+  docs,
   actions,
   children,
 }: {
@@ -59,7 +73,9 @@ export function PackPrintMenu({
   className?: string;
   title?: string;
   onPreview?: () => void;
-  /** More row actions, listed under the print and export buttons. */
+  /** The row's documents, one block each: Revise, Delete and the statement switch. */
+  docs?: PackDoc[];
+  /** More row actions, listed last. */
   actions?: { label: string; title?: string; danger?: boolean; onClick: () => void }[];
   children: ReactNode;
 }) {
@@ -136,20 +152,43 @@ export function PackPrintMenu({
     >
       {record ? (
         <>
-          <div className={b.packTitle}>{record.label} · tax invoice, DIS & DN</div>
-          {onPreview && (
+          <div className={b.rowHead}>
+            <span className={b.rowHeadName}>{record.label}</span>
+            <span className={b.packTitle}>Tax invoice, DIS &amp; DN</span>
+          </div>
+          <button
+            type="button"
+            className={`new-shipment-btn ${b.packGo}`}
+            disabled={!parts.length}
+            onClick={print}
+          >
+            {icons.printer({ width: 15, height: 15 })}
+            Print / Save as PDF
+          </button>
+          <div className={b.packPair}>
+            {onPreview && (
+              <button
+                type="button"
+                className={`filter-btn ${b.packGo}`}
+                onClick={() => {
+                  setOpen(false);
+                  onPreview();
+                }}
+              >
+                {icons.eye({ width: 15, height: 15 })}
+                Preview
+              </button>
+            )}
             <button
               type="button"
               className={`filter-btn ${b.packGo}`}
-              onClick={() => {
-                setOpen(false);
-                onPreview();
-              }}
+              disabled={!parts.length || exporting}
+              onClick={() => void excel()}
             >
-              {icons.eye({ width: 15, height: 15 })}
-              Preview
+              {icons.download({ width: 15, height: 15 })}
+              {exporting ? 'Exporting…' : 'Excel'}
             </button>
-          )}
+          </div>
         </>
       ) : (
         <>
@@ -160,25 +199,92 @@ export function PackPrintMenu({
               {label}
             </label>
           ))}
+          <button
+            type="button"
+            className={`new-shipment-btn ${b.packGo}`}
+            disabled={!parts.length}
+            onClick={print}
+          >
+            Print / Save as PDF
+          </button>
+          {/* The same parts as one workbook, sheet for sheet like the monthly Excel. */}
+          <button
+            type="button"
+            className={`filter-btn ${b.packGo}`}
+            disabled={!parts.length || exporting}
+            onClick={() => void excel()}
+          >
+            {exporting ? 'Exporting…' : 'Export Excel'}
+          </button>
         </>
       )}
-      <button
-        type="button"
-        className={`new-shipment-btn ${b.packGo}`}
-        disabled={!parts.length}
-        onClick={print}
-      >
-        Print / Save as PDF
-      </button>
-      {/* The same parts as one workbook, sheet for sheet like the monthly Excel. */}
-      <button
-        type="button"
-        className={`filter-btn ${b.packGo}`}
-        disabled={!parts.length || exporting}
-        onClick={() => void excel()}
-      >
-        {exporting ? 'Exporting…' : 'Export Excel'}
-      </button>
+      {!!docs?.length && (
+        <>
+          <div className={b.packSection}>Documents</div>
+          {docs.map((d) => (
+            <div key={d.key} className={b.packDoc}>
+              <div className={b.packDocHead}>
+                <div className={b.packDocName}>
+                  <span>{d.type}</span>
+                  <b>{d.number}</b>
+                </div>
+                {d.onRevise && (
+                  <button
+                    type="button"
+                    className={b.packIcon}
+                    title={`Revise ${d.type} ${d.number}: change its amounts or details`}
+                    aria-label={`Revise ${d.type} ${d.number}`}
+                    onClick={() => {
+                      setOpen(false);
+                      d.onRevise!();
+                    }}
+                  >
+                    {icons.edit({ width: 15, height: 15 })}
+                  </button>
+                )}
+                {d.onDelete && (
+                  <button
+                    type="button"
+                    className={b.packIcon}
+                    data-danger
+                    title={`Delete ${d.type} ${d.number}; the row's other documents stay`}
+                    aria-label={`Delete ${d.type} ${d.number}`}
+                    onClick={() => {
+                      setOpen(false);
+                      d.onDelete!();
+                    }}
+                  >
+                    {icons.trash({ width: 15, height: 15 })}
+                  </button>
+                )}
+              </div>
+              {d.onToggleStatement && (
+                <label
+                  className={`${b.stmtSwitch} ${b.stmtSwitchSmall}`}
+                  title={
+                    d.excluded
+                      ? 'Not on the month statement. Switch on to include it.'
+                      : 'On the month statement. Switch off to leave it out; it stays issued and in the Monthly Ledger.'
+                  }
+                >
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={!d.excluded}
+                    onChange={() => {
+                      setOpen(false);
+                      d.onToggleStatement!();
+                    }}
+                  />
+                  <span className={b.stmtTrack} aria-hidden />
+                  <span>{d.excluded ? 'Not on statement' : 'On statement'}</span>
+                </label>
+              )}
+            </div>
+          ))}
+        </>
+      )}
+      {!!actions?.length && record && <div className={b.packSection}>More</div>}
       {actions?.map((a) => (
         <button
           key={a.label}

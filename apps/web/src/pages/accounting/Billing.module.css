@@ -94,7 +94,7 @@
 }
 /* A shipment row's Print: the same menu, narrower, left-aligned text inside the table. */
 .rowPanel {
-  width: 230px;
+  width: 290px;
   text-align: left;
   white-space: normal;
 }
@@ -764,4 +764,297 @@ a.chip:hover b {
 .iconBtn svg {
   width: 15px;
   height: 15px;
+}
+
+/* "Not tied to a shipment" rows: a switch for whether the document is on the month statement
+   (on = included, green; off = left out, grey). */
+.stmtSwitch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-surface);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    background 0.15s;
+}
+.stmtSwitch:hover {
+  border-color: var(--border-strong);
+}
+.stmtSwitch:has(input:checked) {
+  border-color: color-mix(in srgb, var(--status-completed-fg) 35%, transparent);
+  background: var(--status-completed-bg);
+  color: var(--status-completed-fg);
+}
+.stmtSwitch input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+.stmtTrack {
+  position: relative;
+  flex-shrink: 0;
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  transition: background 0.15s;
+}
+.stmtTrack::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.25);
+  transition: transform 0.15s;
+}
+.stmtSwitch input:checked + .stmtTrack {
+  background: var(--status-completed-fg);
+}
+.stmtSwitch input:checked + .stmtTrack::after {
+  transform: translateX(13px);
+}
+.stmtSwitch input:focus-visible + .stmtTrack {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+.stmtSwitch:has(input:disabled) {
+  cursor: wait;
+  opacity: 0.7;
+}
+.stmtText {
+  min-width: 96px;
+}
+
+/* ---------- A shipment row's ⋯ menu: print / export, then one block per document ---------- */
+.rowHead {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 2px;
+}
+.rowHeadName {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.packGo {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.packPair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+  gap: 8px;
+}
+.packSection {
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+.packDoc {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-surface-elevated);
+}
+.packDocHead {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.packDocName {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+}
+.packDocName span {
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+.packDocName b {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.packIcon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.packIcon:hover {
+  border-color: var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--accent-primary);
+}
+.packIcon[data-danger]:hover {
+  color: var(--danger, #dc2626);
+}
+.packIcon:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+}
+.stmtSwitchSmall {
+  align-self: flex-start;
+  padding: 4px 10px 4px 6px;
+  font-size: 11.5px;
+}
+
+/* ---------- From earlier months: documents carried onto this month's statement ---------- */
+.subheadRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.subheadRow :global(.cargo-btn) {
+  text-transform: none;
+  letter-spacing: 0;
+}
+.cellRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+}
+.carriedTag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--status-pending-bg);
+  color: var(--status-pending-fg);
+  font-size: 11px;
+  font-weight: 600;
+}
+.carryHint {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-tertiary);
+}
+.chip em[data-tag='carried'] {
+  color: var(--status-pending-fg);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+/* The picker: earlier months newest first, a shipment per row with its documents. */
+.carryList {
+  max-height: 52vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 4px;
+}
+.carryMonth {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 8px 0 6px;
+  background: var(--bg-surface);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+.carryRow {
+  display: grid;
+  grid-template-columns: minmax(170px, 0.8fr) minmax(0, 1.6fr);
+  gap: 12px;
+  padding: 10px 12px;
+  margin-bottom: 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+}
+.carryRow[data-on] {
+  border-color: var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 6%, var(--bg-surface));
+}
+.carryShip,
+.carryDoc {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+.carryShip span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.carryShip b {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.carryShip small,
+.carryDoc small {
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+.carryDocs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.carryDoc {
+  align-items: center;
+}
+.carryDoc span {
+  flex: 1;
+}
+.carryDoc b {
+  font-weight: 600;
+}
+.carryEmpty {
+  padding: 24px 0;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-tertiary);
+}
+.carryTotal {
+  margin-right: auto;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.carryTag {
+  margin-left: 6px;
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
 }

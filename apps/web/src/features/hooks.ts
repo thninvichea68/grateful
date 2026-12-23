@@ -8,6 +8,8 @@ import type {
   ClientNoteInput,
   ConsigneeAddressInput,
   SupplierInput,
+  CdcMasterList,
+  CdcMasterListInput,
   CutStockImportResult,
   CutStockItemInput,
   CutStockMovement,
@@ -412,6 +414,42 @@ export function useDeleteCutStockItem() {
   });
 }
 
+/** A client's CDC master lists (old licence, renewal…), newest first. */
+export function useCdcMasterLists(clientId: string | null | undefined, enabled = true) {
+  return useQuery({
+    queryKey: [...queryKeys.cutStock, 'lists', clientId],
+    queryFn: () => api<CdcMasterList[]>('/cut-stock/lists', { query: { clientId: clientId! } }),
+    enabled: enabled && !!clientId,
+  });
+}
+
+export function useSaveCdcMasterList() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, body }: { id?: string; body: Partial<CdcMasterListInput> }) =>
+      id
+        ? api<CdcMasterList>(`/cut-stock/lists/${id}`, { method: 'PATCH', json: body })
+        : api<CdcMasterList>('/cut-stock/lists', { method: 'POST', json: body }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.cutStock }),
+  });
+}
+
+export function useDeleteCdcMasterList() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api<undefined>(`/cut-stock/lists/${id}`, { method: 'DELETE' }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.cutStock }),
+  });
+}
+
+/** Details of a new master list uploaded with its workbook. */
+export interface NewMasterListFields {
+  cdcNo: string;
+  issueDate: string;
+  expireDate: string;
+  remark: string;
+}
+
 export function useImportMasterList() {
   const qc = useQueryClient();
   return useMutation({
@@ -420,16 +458,31 @@ export function useImportMasterList() {
       file,
       dryRun,
       updateOpening,
+      masterListId,
+      newList,
     }: {
       clientId: string;
       file: File;
       dryRun: boolean;
       updateOpening: boolean;
+      /** Into this existing list… */
+      masterListId?: string;
+      /** …or into a new one with these details. */
+      newList?: NewMasterListFields;
     }) =>
       uploadFile<CutStockImportResult>('/cut-stock/import', file, {
         clientId,
         dryRun: String(dryRun),
         updateOpening: String(updateOpening),
+        ...(newList
+          ? {
+              asNew: 'true',
+              cdcNo: newList.cdcNo.trim() || undefined,
+              issueDate: newList.issueDate || undefined,
+              expireDate: newList.expireDate || undefined,
+              remark: newList.remark.trim() || undefined,
+            }
+          : { masterListId }),
       }),
     onSuccess: (r) =>
       r.dryRun ? undefined : qc.invalidateQueries({ queryKey: queryKeys.cutStock }),

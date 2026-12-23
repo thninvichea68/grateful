@@ -10,10 +10,13 @@ import {
   type AgencyCandidate,
   type BillingPackType,
   type BillingStatement,
+  type CarryCandidate,
   type ReceiptInput,
 } from '@gs/shared';
 import {
   useAgencyCandidates,
+  useCarryCandidates,
+  useCarryDocs,
   useCreateDrafts,
   useCreateReceipt,
   useOpenAgencyLine,
@@ -434,6 +437,151 @@ export function AgencyDisModal({
           onClick={() => void submit()}
         >
           {open.isPending ? 'Creating…' : 'Create DIS'}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * "+ From an earlier month": pick issued documents of earlier months (e.g. a tax invoice and
+ * DIS forgotten in August) to bill on this month's statement. They leave their own month's.
+ */
+export function CarryModal({
+  clientId,
+  clientCode,
+  month,
+  onClose,
+}: {
+  clientId: string;
+  clientCode: string;
+  month: string;
+  onClose: () => void;
+}) {
+  const toast = useToast();
+  const list = useCarryCandidates(clientId, month, true);
+  const carry = useCarryDocs(clientId);
+  const [q, setQ] = useState('');
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const needle = q.trim().toLowerCase();
+  const matches = (g: CarryCandidate) =>
+    !needle ||
+    [g.declareNo, g.ref, ...g.docs.map((d) => d.number)].some((v) =>
+      v?.toLowerCase().includes(needle),
+    );
+  const groups = (list.data ?? []).filter(matches);
+  // Newest month first, its shipments under it.
+  const months = [...new Set(groups.map((g) => g.fromMonth))];
+  const all = (list.data ?? []).flatMap((g) => g.docs);
+  // A typed (ledger) number shares its ledger entry's id with the others: keyed with its type.
+  const keyOf = (d: { type: string; id: string }) => `${d.type}:${d.id}`;
+  const chosen = all.filter((d) => picked.has(keyOf(d)));
+  const total = chosen.reduce((t, d) => t + Number(d.total), 0);
+  const toggle = (ids: string[], on: boolean) =>
+    setPicked((p) => {
+      const n = new Set(p);
+      for (const id of ids) on ? n.add(id) : n.delete(id);
+      return n;
+    });
+
+  const submit = async () => {
+    await carry.mutateAsync({
+      month,
+      docs: chosen.map((d) => ({ type: d.type, id: d.id, manual: d.manual })),
+    });
+    toast(
+      `${chosen.length} document${chosen.length === 1 ? '' : 's'} added to the ${monthName(month)} statement.`,
+    );
+    onClose();
+  };
+
+  return (
+    <Modal
+      title="Add from an earlier month"
+      sub={`${clientCode} · pick documents of earlier months to bill on the ${monthName(month)} statement. They leave their own month's statement; the documents and the Monthly Ledger stay as they are.`}
+      onClose={onClose}
+      width={720}
+    >
+      <ErrorBanner error={list.error ?? carry.error} />
+      <input
+        type="search"
+        className="form-field-box"
+        placeholder="Search tax invoice, DIS, DN, BL or declare no…"
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        aria-label="Search documents"
+        style={{ width: '100%', marginBottom: 12 }}
+      />
+      <div className={b.carryList}>
+        {list.isLoading && <div className={b.carryEmpty}>Loading…</div>}
+        {!list.isLoading && !groups.length && (
+          <div className={b.carryEmpty}>
+            {needle ? 'Nothing matches the search.' : 'No issued documents in earlier months.'}
+          </div>
+        )}
+        {months.map((mo) => (
+          <section key={mo}>
+            <div className={b.carryMonth}>{monthName(mo)}</div>
+            {groups
+              .filter((g) => g.fromMonth === mo)
+              .map((g) => {
+                const ids = g.docs.map(keyOf);
+                const on = ids.filter((id) => picked.has(id)).length;
+                return (
+                  <div key={g.key} className={b.carryRow} data-on={on > 0 || undefined}>
+                    <label className={b.carryShip}>
+                      <input
+                        type="checkbox"
+                        checked={on === ids.length}
+                        ref={(el) => {
+                          if (el) el.indeterminate = on > 0 && on < ids.length;
+                        }}
+                        onChange={(e) => toggle(ids, e.target.checked)}
+                      />
+                      <span>
+                        <b>{g.ref ?? g.declareNo ?? 'No shipment'}</b>
+                        {g.declareNo && g.ref && <small>{g.declareNo}</small>}
+                      </span>
+                    </label>
+                    <div className={b.carryDocs}>
+                      {g.docs.map((d) => (
+                        <label key={keyOf(d)} className={b.carryDoc}>
+                          <input
+                            type="checkbox"
+                            checked={picked.has(keyOf(d))}
+                            onChange={(e) => toggle([keyOf(d)], e.target.checked)}
+                          />
+                          <span>
+                            {PACK_LABEL[d.type]} <b>{d.number}</b>
+                            {d.manual && <em className={b.carryTag}>ledger</em>}
+                            {d.status === 'DRAFT' && <em className={b.carryTag}>draft</em>}
+                          </span>
+                          <small>
+                            {fmtDate(d.date)} · {fmtMoney(d.total)}
+                          </small>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+          </section>
+        ))}
+      </div>
+      <div className={ui.actions}>
+        <span className={b.carryTotal}>
+          {chosen.length ? `${chosen.length} selected · ${fmtMoney(total)}` : 'Nothing selected'}
+        </span>
+        <button type="button" className="btn-cancel-shipment" onClick={onClose}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="btn-create-submit"
+          disabled={!chosen.length || carry.isPending}
+          onClick={() => void submit()}
+        >
+          {carry.isPending ? 'Adding…' : `Add to ${monthName(month)} statement`}
         </button>
       </div>
     </Modal>

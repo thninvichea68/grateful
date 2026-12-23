@@ -16,6 +16,7 @@ import {
   useClientMonth,
   useIssueDrafts,
   useSeparateAgency,
+  useCarryDocs,
   useStatementExclusion,
   useVoidReceipt,
 } from '../../features/billing';
@@ -34,7 +35,7 @@ import {
   STATEMENT_TITLE,
   thisMonth,
 } from './billingUi';
-import { AgencyDisModal, DraftsModal, ReceiptModal } from './BillingDialogs';
+import { AgencyDisModal, CarryModal, DraftsModal, ReceiptModal } from './BillingDialogs';
 import { DeleteInvoiceDialog } from './DeleteInvoiceDialog';
 import b from './Billing.module.css';
 import { PrintLink } from '../../components/PrintLink';
@@ -88,6 +89,8 @@ function Workspace({
   const issue = useIssueDrafts(m.client.id);
   const [drafting, setDrafting] = useState(false);
   const [agency, setAgency] = useState(false);
+  const [carrying, setCarrying] = useState(false);
+  const carryDocs = useCarryDocs(m.client.id);
   const separate = useSeparateAgency();
   const separateAgency = async (r: BillingShipmentRow) => {
     const dis = r.docs.disbursements.find((d) => d.status === 'ISSUED');
@@ -307,36 +310,23 @@ function Workspace({
                         className={b.rowDots}
                         title={`Preview, print or export ${r.declareNo}'s tax invoice, disbursement and debit note (drafts marked DRAFT)`}
                         onPreview={() => setPreview(r)}
+                        docs={
+                          canWrite
+                            ? liveDocs(r).map((d) => ({
+                                key: d.id,
+                                type: PACK_LABEL[d.type],
+                                number: d.number ?? 'draft',
+                                excluded: !!d.excluded,
+                                onRevise: () =>
+                                  navigate(`/accounting/${d.type}/${d.id}?back=${back}`),
+                                onToggleStatement: () => void toggleStatement(d),
+                                onDelete: () => setDeleting({ row: r, doc: d }),
+                              }))
+                            : undefined
+                        }
                         actions={
                           canWrite
                             ? [
-                                // Revise / Delete each of the row's documents on its own.
-                                ...liveDocs(r).flatMap((d) => {
-                                  const name = `${PACK_LABEL[d.type]} ${d.number ?? 'draft'}`;
-                                  return [
-                                    {
-                                      label: `Revise ${name}`,
-                                      title: `Open ${name} to change its amounts or details; an issued one stays issued and shows Revised`,
-                                      onClick: () =>
-                                        navigate(`/accounting/${d.type}/${d.id}?back=${back}`),
-                                    },
-                                    {
-                                      label: d.excluded
-                                        ? `Include ${name} in statement`
-                                        : `Exclude ${name} from statement`,
-                                      title: d.excluded
-                                        ? `Put ${name} back on the month statement`
-                                        : `Leave ${name} off the month statement; it stays issued and in the Monthly Ledger`,
-                                      onClick: () => void toggleStatement(d),
-                                    },
-                                    {
-                                      label: `Delete ${name}`,
-                                      title: `Delete only ${name}; the row's other documents stay`,
-                                      danger: true,
-                                      onClick: () => setDeleting({ row: r, doc: d }),
-                                    },
-                                  ];
-                                }),
                                 // A number typed in the Monthly Ledger (no document here).
                                 ...BILLING_PACK_TYPES.filter(
                                   (t) => !liveDocs(r).some((d) => d.type === t) && r.manual[t],
@@ -407,25 +397,120 @@ function Workspace({
                     </td>
                     {canWrite && (
                       <td style={{ width: 1, whiteSpace: 'nowrap', textAlign: 'right' }}>
-                        <button
-                          type="button"
-                          className="filter-btn"
-                          onClick={() => void toggleStatement(d)}
-                          disabled={exclusion.isPending}
+                        {/* A switch showing whether the document is on the month statement:
+                            on = included, off = left out (it stays issued and in the ledger). */}
+                        <label
+                          className={b.stmtSwitch}
                           title={
                             d.excluded
-                              ? 'Put it back on the month statement'
-                              : 'Leave it off the month statement; it stays issued and in the Monthly Ledger'
+                              ? `Not on the ${monthName(month)} statement. Switch on to include it.`
+                              : `On the ${monthName(month)} statement. Switch off to leave it out; it stays issued and in the Monthly Ledger.`
                           }
                         >
-                          {d.excluded ? 'Include in statement' : 'Exclude from statement'}
-                        </button>
+                          <input
+                            type="checkbox"
+                            role="switch"
+                            checked={!d.excluded}
+                            disabled={exclusion.isPending}
+                            onChange={() => void toggleStatement(d)}
+                          />
+                          <span className={b.stmtTrack} aria-hidden />
+                          <span className={b.stmtText}>
+                            {d.excluded ? 'Not on statement' : 'On statement'}
+                          </span>
+                        </label>
                       </td>
                     )}
                   </tr>
                 ))}
               </tbody>
             </table>
+          </>
+        )}
+        {/* Documents of earlier months billed on this month's statement (forgotten then). */}
+        {(m.carriedIn.length > 0 || canWrite) && (
+          <>
+            <div className={`${b.subhead} ${b.subheadRow}`}>
+              <span>From earlier months</span>
+              {canWrite && (
+                <button
+                  type="button"
+                  className="cargo-btn"
+                  onClick={() => setCarrying(true)}
+                  title={`Bill a tax invoice, DIS or debit note of an earlier month on the ${monthName(month)} statement`}
+                >
+                  + Add from an earlier month
+                </button>
+              )}
+            </div>
+            {m.carriedIn.length > 0 ? (
+              <table className={`data-table-clean ${b.docTable}`}>
+                <tbody>
+                  {m.carriedIn.map((g) => (
+                    <tr key={g.key}>
+                      <td style={{ width: 110, whiteSpace: 'nowrap' }}>
+                        <span className={b.carriedTag}>{monthName(g.fromMonth)}</span>
+                      </td>
+                      <td>
+                        <span className={b.declare}>{g.ref ?? '—'}</span>
+                        <span className={b.small}>{g.declareNo ?? 'No shipment'}</span>
+                      </td>
+                      <td>
+                        <div className={b.cellRow}>
+                          {g.docs.map((d) => (
+                            <DocChip key={`${d.type}:${d.id}`} d={d} back={back} />
+                          ))}
+                        </div>
+                      </td>
+                      {canWrite && (
+                        <td style={{ width: 1, whiteSpace: 'nowrap', textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            className="filter-btn"
+                            disabled={carryDocs.isPending}
+                            title={`Take these off the ${monthName(month)} statement; they go back on the ${monthName(g.fromMonth)} statement`}
+                            onClick={() => {
+                              if (
+                                !window.confirm(
+                                  `Take ${g.docs.map((d) => d.number).join(', ')} off the ${monthName(month)} statement?\n\nThey go back on the ${monthName(g.fromMonth)} statement.`,
+                                )
+                              )
+                                return;
+                              void carryDocs
+                                .mutateAsync({
+                                  month: null,
+                                  docs: g.docs.map((d) => ({
+                                    type: d.type,
+                                    id: d.id,
+                                    manual: d.manual,
+                                  })),
+                                })
+                                .then(() =>
+                                  toast(`Back on the ${monthName(g.fromMonth)} statement.`),
+                                )
+                                .catch((e) =>
+                                  toast(
+                                    e instanceof Error
+                                      ? e.message
+                                      : 'Could not change the statement.',
+                                  ),
+                                );
+                            }}
+                          >
+                            Remove
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <p className={b.carryHint}>
+                Forgot a document in an earlier month? Add it here to bill it on the{' '}
+                {monthName(month)} statement.
+              </p>
+            )}
           </>
         )}
       </div>
@@ -486,6 +571,14 @@ function Workspace({
           onClose={() => setAgency(false)}
         />
       )}
+      {carrying && (
+        <CarryModal
+          clientId={m.client.id}
+          clientCode={m.client.code}
+          month={month}
+          onClose={() => setCarrying(false)}
+        />
+      )}
       {preview && (
         <Suspense fallback={null}>
           <RowPreviewModal
@@ -539,8 +632,21 @@ const FREIGHT_LABEL: Record<string, string> = {
 
 /** A document: number · amount; a draft is yellow. Opens the editor. */
 function DocChip({ d, back }: { d: BillingDocSlot; back: string }) {
+  // A number typed in the Monthly Ledger: no document to open.
+  if (d.manual)
+    return (
+      <span
+        className={b.chip}
+        data-status="MANUAL"
+        title={`${PACK_LABEL[d.type]} ${d.number}, ${fmtMoney(d.total)}, typed in the Monthly Ledger`}
+      >
+        <b>{d.number}</b>
+        <em>Ledger</em>
+        <span>{fmtMoney(d.total)}</span>
+      </span>
+    );
   const draft = d.status === 'DRAFT';
-  const label = `${PACK_LABEL[d.type]} ${d.number ?? ''}, ${fmtMoney(d.total)}, ${draft ? 'draft (not issued yet)' : d.revised ? 'issued, revised' : 'issued'}${d.excluded ? ', not on the statement' : ''}`;
+  const label = `${PACK_LABEL[d.type]} ${d.number ?? ''}, ${fmtMoney(d.total)}, ${draft ? 'draft (not issued yet)' : d.revised ? 'issued, revised' : 'issued'}${d.excluded ? ', not on the statement' : ''}${d.carriedTo ? `, on the ${monthName(d.carriedTo)} statement` : ''}`;
   return (
     <Link
       to={`/accounting/${d.type}/${d.id}?back=${back}`}
@@ -550,7 +656,11 @@ function DocChip({ d, back }: { d: BillingDocSlot; back: string }) {
       aria-label={label}
     >
       <b>{d.number ?? 'Draft'}</b>
-      {d.excluded ? (
+      {d.carriedTo ? (
+        <em data-tag="carried" title={`On the ${monthName(d.carriedTo)} statement`}>
+          → {monthName(d.carriedTo)}
+        </em>
+      ) : d.excluded ? (
         <em data-tag="excluded">Excluded</em>
       ) : (
         d.revised && <em data-tag="revised">Revised</em>
@@ -588,10 +698,16 @@ function DocCell({
       <>
         <b>{manual.number}</b>
         <span>{fmtMoney(manual.total)}</span>
-        <em>Ledger</em>
+        {manual.carriedTo ? (
+          <em data-tag="carried">→ {monthName(manual.carriedTo)}</em>
+        ) : (
+          <em>Ledger</em>
+        )}
       </>
     );
-    const tip = 'Typed in the Monthly Ledger: made outside the system. It counts on the statement.';
+    const tip = manual.carriedTo
+      ? `Typed in the Monthly Ledger: made outside the system. Billed on the ${monthName(manual.carriedTo)} statement.`
+      : 'Typed in the Monthly Ledger: made outside the system. It counts on the statement.';
     return canWrite ? (
       <Link
         to={create}
@@ -713,6 +829,14 @@ function StatementPanel({
                   )}
                   <td>
                     {l.ref ?? '—'}
+                    {l.carriedFrom && (
+                      <span
+                        className={b.ledgerTag}
+                        title={`Carried from the ${monthName(l.carriedFrom)} statement`}
+                      >
+                        from {monthName(l.carriedFrom)}
+                      </span>
+                    )}
                     {l.manual && (
                       <span className={b.ledgerTag} title="Number typed in the Monthly Ledger">
                         ledger

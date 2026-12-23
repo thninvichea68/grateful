@@ -2,7 +2,10 @@ import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import ExcelJS from 'exceljs';
 import {
   CUT_STOCK_CATEGORY_LABEL,
+  cdcMasterListUpdateSchema,
   cutStockItemInputSchema,
+  type CdcMasterList,
+  type CdcMasterListInput,
   type CutStockCategory,
   type CutStockImportResult,
   type CutStockMovement,
@@ -14,8 +17,8 @@ import {
 } from '@gs/shared';
 import type { Request } from 'express';
 import type { z } from 'zod';
-import { db } from '../../db/client';
-import { clients, cutStockItems } from '../../db/schema';
+import { db, type Tx } from '../../db/client';
+import { cdcMasterLists, clients, cutStockItems } from '../../db/schema';
 import { audit } from '../../lib/audit';
 import { badRequest, businessRule, conflict, notFound } from '../../lib/errors';
 import {
@@ -36,16 +39,24 @@ import {
 } from '../../lib/headerFilter';
 
 const rowSelect = (extra: SQL = sql``) => sql`
-  SELECT i.id, i.client_id AS "clientId", i.line_no AS "lineNo", i.declare_ref AS "declareRef", i.category, i.name,
+  SELECT i.id, i.client_id AS "clientId", i.master_list_id AS "masterListId", m.cdc_no AS "cdcNo",
+         to_char(m.issue_date, 'YYYY-MM-DD') AS "cdcIssueDate", to_char(m.expire_date, 'YYYY-MM-DD') AS "cdcExpireDate",
+         i.line_no AS "lineNo", i.declare_ref AS "declareRef", i.category, i.name,
          i.new_or_used AS "newOrUsed", i.unit, i.qty::text AS qty, i.unit_price::text AS "unitPrice",
          round(i.qty * i.unit_price, 2)::text AS "totalPrice", i.remarks,
          b.imported_qty::text AS "importedQty", b.imported_value::text AS "importedValue", b.imported_nw::text AS "importedNw",
          b.balance::text AS balance, b.balance_pct::text AS "balancePct", b.condition
          ${extra}
-  FROM cut_stock_items i JOIN cut_stock_balances b ON b.item_id = i.id`;
+  ${FROM}`;
+
+/** Items with their balances and master list (alias m). */
+const FROM = sql`FROM cut_stock_items i JOIN cut_stock_balances b ON b.item_id = i.id
+  JOIN cdc_master_lists m ON m.id = i.master_list_id`;
 
 interface ListParams {
   clientId: string;
+  /** One master list; left out = every list of the client. */
+  masterListId?: string | undefined;
   q?: string | undefined;
   category?: CutStockCategory | undefined;
   condition?: 'OK' | 'CHECK' | 'OVER' | undefined;
@@ -72,7 +83,12 @@ const CUT_COLUMNS: FilterColumns = {
   balancePct: num('b.balance_pct'),
   condition: { value: sql`b.condition::text` },
   declareRef: { value: sql`i.declare_ref` },
+  cdcNo: { value: sql`m.cdc_no` },
+  cdcIssueDate: { value: sql`to_char(m.issue_date, 'YYYY-MM-DD')`, order: sql`m.issue_date` },
+  cdcExpireDate: { value: sql`to_char(m.expire_date, 'YYYY-MM-DD')`, order: sql`m.expire_date` },
 };
+/** Every list: the newest list's items first, each list in master-list order. */
+const DEFAULT_ORDER = sql`m.issue_date DESC NULLS LAST, m.created_at DESC, i.category, i.line_no`;
 const CUT_SORTS = Object.fromEntries(
   Object.entries(CUT_COLUMNS).map(([k, c]) => [k, columnOrder(c)]),
 );
@@ -83,6 +99,7 @@ function where(p: Omit<ListParams, 'page' | 'pageSize' | 'sort'>, except?: strin
     sql`i.client_id = ${p.clientId}`,
     ...headerFilterConds(CUT_COLUMNS, p.filters, except),
   ];
+  if (p.masterListId) conds.push(sql`i.master_list_id = ${p.masterListId}`);
   if (p.category) conds.push(sql`i.category = ${p.category}`);
   if (p.condition === 'OVER') conds.push(sql`b.balance < 0`);
   else if (p.condition) conds.push(sql`b.condition = ${p.condition}`);
@@ -102,7 +119,7 @@ export async function listCutStock(
     db,
     sql`
     ${rowSelect(sql`, count(*) OVER () AS total_count`)} ${where(p)}
-    ${orderBy(p.sort, CUT_SORTS, sql`i.category, i.line_no`)}
+    ${orderBy(p.sort, CUT_SORTS, DEFAULT_ORDER)}
     ${paginate(p.page, p.pageSize)}`,
   );
   const [s] = await queryRows<CutStockSummary>(
@@ -112,8 +129,9 @@ export async function listCutStock(
            (count(*) FILTER (WHERE b.balance < 0))::int AS "overImported",
            coalesce(sum(round(i.qty * i.unit_price, 2)), 0)::text AS "totalValue",
            coalesce(sum(b.imported_value), 0)::text AS "importedValue"
-    FROM cut_stock_items i JOIN cut_stock_balances b ON b.item_id = i.id
-    WHERE i.deleted_at IS NULL AND i.client_id = ${p.clientId}`,
+    ${FROM}
+    WHERE i.deleted_at IS NULL AND i.client_id = ${p.clientId}
+      ${p.masterListId ? sql`AND i.master_list_id = ${p.masterListId}` : sql``}`,
   );
   return { ...toPaginated(rows, p.page, p.pageSize), summary: s! };
 }
@@ -127,10 +145,7 @@ export async function listCutStockColumnValues(
   if (!col) throw badRequest('Unknown column');
   const rows = await queryRows<{ v: string }>(
     db,
-    headerFilterValuesQuery(
-      col,
-      sql`FROM cut_stock_items i JOIN cut_stock_balances b ON b.item_id = i.id ${where(p, column)}`,
-    ),
+    headerFilterValuesQuery(col, sql`${FROM} ${where(p, column)}`),
   );
   return [...new Set(rows.map((r) => r.v))];
 }
@@ -138,14 +153,15 @@ export async function listCutStockColumnValues(
 export async function cutStockOptions(
   clientId: string,
   q: string | undefined,
+  masterListId?: string,
   limit = 20,
 ): Promise<CutStockOption[]> {
   return queryRows<CutStockOption>(
     db,
     sql`
     SELECT i.id, i.declare_ref AS "declareRef", i.name, i.unit, i.unit_price::text AS "unitPrice", b.balance::text AS balance
-    FROM cut_stock_items i JOIN cut_stock_balances b ON b.item_id = i.id
-    ${where({ clientId, q })}
+    ${FROM}
+    ${where({ clientId, q, masterListId })}
     ORDER BY (CASE WHEN ${q ?? ''} <> '' AND i.name ILIKE ${`${q ?? ''}%`} THEN 0 ELSE 1 END), i.category, i.line_no
     LIMIT ${limit}`,
   );
@@ -176,11 +192,11 @@ export async function getCutStockItem(
 
 type ItemInput = z.output<typeof cutStockItemInputSchema>;
 
-async function nextLineNo(clientId: string, category: CutStockCategory): Promise<number> {
+async function nextLineNo(masterListId: string, category: CutStockCategory): Promise<number> {
   const [r] = await queryRows<{ n: number }>(
     db,
     sql`
-    SELECT coalesce(max(line_no), 0)::int + 1 AS n FROM cut_stock_items WHERE client_id = ${clientId} AND category = ${category}`,
+    SELECT coalesce(max(line_no), 0)::int + 1 AS n FROM cut_stock_items WHERE master_list_id = ${masterListId} AND category = ${category}`,
   );
   return r?.n ?? 1;
 }
@@ -191,11 +207,18 @@ export async function createCutStockItem(input: ItemInput, req: Request): Promis
     .from(clients)
     .where(and(eq(clients.id, input.clientId), isNull(clients.deletedAt)));
   if (!client) throw businessRule('The selected client does not exist');
-  const lineNo = await nextLineNo(input.clientId, input.category);
   return db.transaction(async (tx) => {
+    const masterListId = (await listOf(tx, input.clientId, input.masterListId ?? null, true))!;
+    const lineNo = await nextLineNo(masterListId, input.category);
     const [row] = await tx
       .insert(cutStockItems)
-      .values({ ...input, qty: input.qty!, lineNo, openingImportedQty: input.openingImportedQty })
+      .values({
+        ...input,
+        masterListId,
+        qty: input.qty!,
+        lineNo,
+        openingImportedQty: input.openingImportedQty,
+      })
       .returning();
     await audit(
       tx,
@@ -253,16 +276,30 @@ export async function deleteCutStockItem(id: string, req: Request): Promise<void
   });
 }
 
+/** A new master list uploaded with its workbook. */
+export interface NewMasterList {
+  cdcNo: string | null;
+  issueDate: string | null;
+  expireDate: string | null;
+  remark: string | null;
+}
+
 /**
  * Import a master list workbook (same layout as JR CDC MASTER LIST.xlsx), matched on the
- * Declare column. New items take the sheet's IMPORTED figures as their opening balance;
- * existing items only get their master fields updated (declarations recorded here are kept)
- * unless updateOpening is set.
+ * Declare column within one list: an existing list (masterListId, else the client's current
+ * one) or a new list (newList: a renewed CDC licence, kept beside the old one). New items take
+ * the sheet's IMPORTED figures as their opening balance; existing items only get their master
+ * fields updated (declarations recorded here are kept) unless updateOpening is set.
  */
 export async function importMasterList(
   clientId: string,
   buffer: Buffer,
-  opts: { dryRun: boolean; updateOpening: boolean },
+  opts: {
+    dryRun: boolean;
+    updateOpening: boolean;
+    masterListId?: string | undefined;
+    newList?: NewMasterList | undefined;
+  },
   req: Request,
 ): Promise<CutStockImportResult> {
   const [client] = await db
@@ -283,93 +320,328 @@ export async function importMasterList(
 
   const result: CutStockImportResult = {
     dryRun: opts.dryRun,
+    masterListId: null,
     created: 0,
     updated: 0,
     unchanged: 0,
     errors: [],
   };
-  const existing = await db
-    .select()
-    .from(cutStockItems)
-    .where(and(eq(cutStockItems.clientId, clientId), isNull(cutStockItems.deletedAt)));
-  const byRef = new Map(existing.map((e) => [e.declareRef.toUpperCase(), e]));
 
-  await db.transaction(async (tx) => {
-    for (const r of rows) {
-      const parsed = cutStockItemInputSchema.safeParse({
-        clientId,
-        declareRef: r.declareRef,
-        category: r.category,
-        name: r.name,
-        newOrUsed: r.newOrUsed,
-        unit: r.unit,
-        qty: r.qty,
-        unitPrice: r.unitPrice,
-        remarks: r.remarks,
-        openingImportedQty: r.importedQty,
-      });
-      if (!parsed.success) {
-        result.errors.push({
-          row: r.sheetRow,
-          message: `${r.declareRef || r.name}: ${parsed.error.issues.map((i) => `${i.path.join('.')} ${i.message}`).join('; ')}`,
+  try {
+    await db.transaction(async (tx) => {
+      let masterListId: string | null;
+      if (opts.newList) {
+        await assertCdcNoFree(tx, clientId, opts.newList.cdcNo, null);
+        masterListId = opts.dryRun
+          ? null
+          : await insertMasterList(tx, { clientId, ...opts.newList }, req);
+      } else masterListId = await listOf(tx, clientId, opts.masterListId ?? null, !opts.dryRun);
+      result.masterListId = masterListId;
+      const existing = masterListId
+        ? await tx
+            .select()
+            .from(cutStockItems)
+            .where(
+              and(eq(cutStockItems.masterListId, masterListId), isNull(cutStockItems.deletedAt)),
+            )
+        : [];
+      const byRef = new Map(existing.map((e) => [e.declareRef.toUpperCase(), e]));
+
+      for (const r of rows) {
+        const parsed = cutStockItemInputSchema.safeParse({
+          clientId,
+          declareRef: r.declareRef,
+          category: r.category,
+          name: r.name,
+          newOrUsed: r.newOrUsed,
+          unit: r.unit,
+          qty: r.qty,
+          unitPrice: r.unitPrice,
+          remarks: r.remarks,
+          openingImportedQty: r.importedQty,
         });
-        continue;
-      }
-      const v = parsed.data;
-      const prev = byRef.get(v.declareRef);
-      if (!prev) {
-        result.created++;
-        if (!opts.dryRun)
-          await tx.insert(cutStockItems).values({
-            ...v,
-            qty: v.qty!,
-            lineNo: r.lineNo,
-            openingImportedValue: r.importedValue.toFixed(2),
-            openingImportedNw: String(r.importedNw),
+        if (!parsed.success) {
+          result.errors.push({
+            row: r.sheetRow,
+            message: `${r.declareRef || r.name}: ${parsed.error.issues.map((i) => `${i.path.join('.')} ${i.message}`).join('; ')}`,
           });
-        continue;
+          continue;
+        }
+        const v = parsed.data;
+        const prev = byRef.get(v.declareRef);
+        if (!prev) {
+          result.created++;
+          if (!opts.dryRun)
+            await tx.insert(cutStockItems).values({
+              ...v,
+              masterListId: masterListId!,
+              qty: v.qty!,
+              lineNo: r.lineNo,
+              openingImportedValue: r.importedValue.toFixed(2),
+              openingImportedNw: String(r.importedNw),
+            });
+          continue;
+        }
+        const patch: Partial<typeof cutStockItems.$inferInsert> = {};
+        if (prev.name !== v.name) patch.name = v.name;
+        if (prev.unit !== v.unit) patch.unit = v.unit;
+        if (Number(prev.qty) !== Number(v.qty)) patch.qty = v.qty!;
+        if (Number(prev.unitPrice) !== Number(v.unitPrice)) patch.unitPrice = v.unitPrice;
+        if (prev.category !== v.category) patch.category = v.category;
+        if ((prev.remarks ?? null) !== v.remarks) patch.remarks = v.remarks;
+        if ((prev.newOrUsed ?? null) !== v.newOrUsed) patch.newOrUsed = v.newOrUsed;
+        if (opts.updateOpening && Number(prev.openingImportedQty) !== r.importedQty) {
+          patch.openingImportedQty = String(r.importedQty);
+          patch.openingImportedValue = r.importedValue.toFixed(2);
+          patch.openingImportedNw = String(r.importedNw);
+        }
+        if (!Object.keys(patch).length) {
+          result.unchanged++;
+          continue;
+        }
+        result.updated++;
+        if (!opts.dryRun)
+          await tx.update(cutStockItems).set(patch).where(eq(cutStockItems.id, prev.id));
       }
-      const patch: Partial<typeof cutStockItems.$inferInsert> = {};
-      if (prev.name !== v.name) patch.name = v.name;
-      if (prev.unit !== v.unit) patch.unit = v.unit;
-      if (Number(prev.qty) !== Number(v.qty)) patch.qty = v.qty!;
-      if (Number(prev.unitPrice) !== Number(v.unitPrice)) patch.unitPrice = v.unitPrice;
-      if (prev.category !== v.category) patch.category = v.category;
-      if ((prev.remarks ?? null) !== v.remarks) patch.remarks = v.remarks;
-      if ((prev.newOrUsed ?? null) !== v.newOrUsed) patch.newOrUsed = v.newOrUsed;
-      if (opts.updateOpening && Number(prev.openingImportedQty) !== r.importedQty) {
-        patch.openingImportedQty = String(r.importedQty);
-        patch.openingImportedValue = r.importedValue.toFixed(2);
-        patch.openingImportedNw = String(r.importedNw);
-      }
-      if (!Object.keys(patch).length) {
-        result.unchanged++;
-        continue;
-      }
-      result.updated++;
       if (!opts.dryRun)
-        await tx.update(cutStockItems).set(patch).where(eq(cutStockItems.id, prev.id));
-    }
-    if (!opts.dryRun)
-      await audit(
-        tx,
-        {
-          action: 'IMPORT',
-          entity: 'cut_stock_item',
-          entityId: clientId,
-          after: { created: result.created, updated: result.updated, errors: result.errors.length },
-        },
-        req,
-      );
-  });
+        await audit(
+          tx,
+          {
+            action: 'IMPORT',
+            entity: 'cut_stock_item',
+            entityId: clientId,
+            after: {
+              masterListId,
+              newList: opts.newList ?? null,
+              created: result.created,
+              updated: result.updated,
+              errors: result.errors.length,
+            },
+          },
+          req,
+        );
+    });
+  } catch (err) {
+    return uniqueItem(err);
+  }
   return result;
 }
 
+/** Two rows of one list with the same item name or declare no. */
+function uniqueItem(err: unknown): never {
+  const cause =
+    (err as { cause?: { code?: string; constraint?: string; detail?: string } }).cause ??
+    (err as { code?: string; constraint?: string; detail?: string });
+  if (cause?.code === '23505' && cause.constraint?.startsWith('cut_stock_items_list_')) {
+    const value = /\)=\((.*)\)/
+      .exec(cause.detail ?? '')?.[1]
+      ?.split(', ')
+      .slice(1)
+      .join(', ');
+    throw conflict(`${value ?? 'An item'} appears twice on this master list`);
+  }
+  throw err;
+}
+
+/* ------------------------------ CDC master lists ------------------------------ */
+
+const LIST_SELECT = sql`
+  SELECT m.id, m.client_id AS "clientId", m.cdc_no AS "cdcNo",
+         to_char(m.issue_date, 'YYYY-MM-DD') AS "issueDate", to_char(m.expire_date, 'YYYY-MM-DD') AS "expireDate",
+         m.remark,
+         (SELECT count(*) FROM cut_stock_items i WHERE i.master_list_id = m.id AND i.deleted_at IS NULL)::int AS items,
+         (SELECT count(*) FROM cargo_invoice_lines l JOIN cut_stock_items i ON i.id = l.cut_stock_item_id
+           JOIN cargo_invoices ci ON ci.id = l.invoice_id JOIN shipments s ON s.id = ci.shipment_id AND s.deleted_at IS NULL
+           WHERE i.master_list_id = m.id)::int AS "usedLines",
+         (SELECT count(*) FROM shipments s WHERE s.cdc_master_list_id = m.id AND s.deleted_at IS NULL)::int AS shipments,
+         m.id = cdc_current_list(m.client_id, current_date) AS current
+  FROM cdc_master_lists m`;
+
+/** A client's master lists, newest first. */
+export async function listMasterLists(clientId: string): Promise<CdcMasterList[]> {
+  return queryRows<CdcMasterList>(
+    db,
+    sql`${LIST_SELECT} WHERE m.client_id = ${clientId} AND m.deleted_at IS NULL
+        ORDER BY m.issue_date DESC NULLS LAST, m.created_at DESC`,
+  );
+}
+
+export async function getMasterList(id: string): Promise<CdcMasterList> {
+  const [row] = await queryRows<CdcMasterList>(
+    db,
+    sql`${LIST_SELECT} WHERE m.id = ${id} AND m.deleted_at IS NULL`,
+  );
+  if (!row) throw notFound('CDC master list');
+  return row;
+}
+
+/**
+ * The list to work on: the one given (it must be the client's), else the client's current
+ * list, made from the client's CDC no. and issue date when it has none and `create` is set.
+ */
+async function listOf(
+  tx: Tx,
+  clientId: string,
+  id: string | null,
+  create: boolean,
+): Promise<string | null> {
+  if (id) {
+    const [l] = await tx
+      .select({ id: cdcMasterLists.id })
+      .from(cdcMasterLists)
+      .where(
+        and(
+          eq(cdcMasterLists.id, id),
+          eq(cdcMasterLists.clientId, clientId),
+          isNull(cdcMasterLists.deletedAt),
+        ),
+      );
+    if (!l) throw businessRule("The selected CDC master list is not one of this client's lists");
+    return l.id;
+  }
+  const [r] = await queryRows<{ id: string | null }>(
+    tx,
+    sql`SELECT cdc_current_list(${clientId}, current_date) AS id`,
+  );
+  if (r?.id) return r.id;
+  if (!create) return null;
+  const [c] = await tx
+    .select({ cdcNo: clients.cdcNo, issueDate: clients.cdcIssueDate })
+    .from(clients)
+    .where(eq(clients.id, clientId));
+  const [l] = await tx
+    .insert(cdcMasterLists)
+    .values({ clientId, cdcNo: c?.cdcNo ?? null, issueDate: c?.issueDate ?? null })
+    .returning({ id: cdcMasterLists.id });
+  return l!.id;
+}
+
+async function assertCdcNoFree(
+  tx: Tx,
+  clientId: string,
+  cdcNo: string | null | undefined,
+  exceptId: string | null,
+): Promise<void> {
+  if (!cdcNo) return;
+  const [dup] = await queryRows<{ id: string }>(
+    tx,
+    sql`SELECT id FROM cdc_master_lists WHERE client_id = ${clientId} AND deleted_at IS NULL
+          AND upper(cdc_no) = upper(${cdcNo}) AND id IS DISTINCT FROM ${exceptId}::uuid`,
+  );
+  if (dup) throw conflict(`CDC no. ${cdcNo} is already on another master list of this client`);
+}
+
+async function insertMasterList(
+  tx: Tx,
+  input: CdcMasterListInput & { remark?: string | null },
+  req: Request,
+): Promise<string> {
+  const [row] = await tx
+    .insert(cdcMasterLists)
+    .values({
+      clientId: input.clientId,
+      cdcNo: input.cdcNo ?? null,
+      issueDate: input.issueDate ?? null,
+      expireDate: input.expireDate ?? null,
+      remark: input.remark ?? null,
+      createdById: req.auth?.userId ?? null,
+    })
+    .returning();
+  await audit(
+    tx,
+    { action: 'CREATE', entity: 'cdc_master_list', entityId: row!.id, after: row },
+    req,
+  );
+  return row!.id;
+}
+
+export async function createMasterList(input: CdcMasterListInput, req: Request): Promise<string> {
+  const [client] = await db
+    .select({ id: clients.id })
+    .from(clients)
+    .where(and(eq(clients.id, input.clientId), isNull(clients.deletedAt)));
+  if (!client) throw businessRule('The selected client does not exist');
+  return db.transaction(async (tx) => {
+    await assertCdcNoFree(tx, input.clientId, input.cdcNo, null);
+    return insertMasterList(tx, input, req);
+  });
+}
+
+export async function updateMasterList(
+  id: string,
+  patch: z.output<typeof cdcMasterListUpdateSchema>,
+  req: Request,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    const [before] = await tx
+      .select()
+      .from(cdcMasterLists)
+      .where(and(eq(cdcMasterLists.id, id), isNull(cdcMasterLists.deletedAt)))
+      .for('update');
+    if (!before) throw notFound('CDC master list');
+    const values = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
+    if ('issueDate' in values || 'expireDate' in values) {
+      const i = 'issueDate' in values ? (values.issueDate as string | null) : before.issueDate;
+      const e = 'expireDate' in values ? (values.expireDate as string | null) : before.expireDate;
+      if (i && e && e < i) throw businessRule('The expire date cannot be before the issue date');
+    }
+    if ('cdcNo' in values)
+      await assertCdcNoFree(tx, before.clientId, values.cdcNo as string | null, id);
+    const [after] = await tx
+      .update(cdcMasterLists)
+      .set(values)
+      .where(eq(cdcMasterLists.id, id))
+      .returning();
+    await audit(
+      tx,
+      { action: 'UPDATE', entity: 'cdc_master_list', entityId: id, before, after },
+      req,
+    );
+  });
+}
+
+/**
+ * Removes a list and its items. Refused once any import invoice item has cut stock from it;
+ * shipments that were only set to cut from it go back to the client's current list.
+ */
+export async function deleteMasterList(id: string, req: Request): Promise<void> {
+  await db.transaction(async (tx) => {
+    const [before] = await tx
+      .select()
+      .from(cdcMasterLists)
+      .where(and(eq(cdcMasterLists.id, id), isNull(cdcMasterLists.deletedAt)))
+      .for('update');
+    if (!before) throw notFound('CDC master list');
+    const [used] = await queryRows<{ n: number }>(
+      tx,
+      sql`SELECT count(*)::int AS n FROM cargo_invoice_lines l JOIN cut_stock_items i ON i.id = l.cut_stock_item_id
+          WHERE i.master_list_id = ${id}`,
+    );
+    if (used!.n)
+      throw conflict(
+        `Import invoices have cut stock from this list (${used!.n} item(s)), so it cannot be deleted`,
+      );
+    const now = new Date();
+    await tx
+      .update(cutStockItems)
+      .set({ deletedAt: now })
+      .where(and(eq(cutStockItems.masterListId, id), isNull(cutStockItems.deletedAt)));
+    await tx.execute(
+      sql`UPDATE shipments SET cdc_master_list_id = NULL WHERE cdc_master_list_id = ${id}`,
+    );
+    await tx.update(cdcMasterLists).set({ deletedAt: now }).where(eq(cdcMasterLists.id, id));
+    await audit(tx, { action: 'DELETE', entity: 'cdc_master_list', entityId: id, before }, req);
+  });
+}
+
 /** Master list workbook in the original layout, with live imported/balance figures. */
-export async function exportMasterList(clientId: string): Promise<ExcelJS.Workbook> {
+export async function exportMasterList(
+  clientId: string,
+  masterListId?: string,
+): Promise<ExcelJS.Workbook> {
   const rows = await queryRows<CutStockRow>(
     db,
-    sql`${rowSelect()} ${where({ clientId })} ORDER BY i.category, i.line_no`,
+    sql`${rowSelect()} ${where({ clientId, masterListId })} ORDER BY ${DEFAULT_ORDER}`,
   );
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('CDC', { views: [{ state: 'frozen', ySplit: 2 }] });

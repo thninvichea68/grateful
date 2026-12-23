@@ -154,6 +154,10 @@ export interface BillingDocSlot {
   revised?: boolean;
   /** Left off the month statement (Exclude from statement). */
   excluded?: boolean;
+  /** Carried to another month's statement (YYYY-MM): listed there, not on its own month's. */
+  carriedTo?: string | null;
+  /** A number typed in the Monthly Ledger (no document here); `id` is the ledger entry's. */
+  manual?: boolean;
 }
 
 export interface BillingShipmentRow {
@@ -184,7 +188,10 @@ export interface BillingShipmentRow {
    * A number typed in the Monthly Ledger with no issued document behind it: the document
    * was made outside the system (e.g. in Excel). It still counts on the statement.
    */
-  manual: Record<BillingPackType, { number: string; total: string } | null>;
+  manual: Record<
+    BillingPackType,
+    { number: string; total: string; carriedTo?: string | null } | null
+  >;
   /**
    * Nothing to bill on this type: the shipment is numbered, but this type has no number and
    * no amount (no processing fee → no tax invoice; no DN charges → no debit note).
@@ -207,7 +214,40 @@ export interface StatementLine {
   manual: boolean;
   /** Its document (or one of them) is still a draft: shown, and printed, marked DRAFT. */
   draft: boolean;
+  /** Carried from an earlier month (YYYY-MM): listed after the month's own lines. */
+  carriedFrom?: string;
 }
+
+/** Documents of one shipment (or one loose document) carried onto this month's statement. */
+export interface CarriedGroup {
+  key: string;
+  recordId: string | null;
+  /** The month the documents belong to (YYYY-MM). */
+  fromMonth: string;
+  declareNo: string | null;
+  ref: string | null;
+  docs: BillingDocSlot[];
+}
+
+/** Documents of an earlier month that can be carried onto a later month's statement. */
+export type CarryCandidate = CarriedGroup;
+
+export const carryDocsSchema = z.object({
+  /** The statement month to carry to; null puts the documents back on their own month's. */
+  month: month.nullable(),
+  docs: z
+    .array(
+      z.object({
+        type: z.enum(BILLING_PACK_TYPES),
+        id: z.string().uuid(),
+        /** A number typed in the Monthly Ledger: `id` is the ledger entry's. */
+        manual: z.boolean().optional(),
+      }),
+    )
+    .min(1)
+    .max(200),
+});
+export type CarryDocsInput = z.infer<typeof carryDocsSchema>;
 
 export interface BillingStatement {
   kind: StatementKind;
@@ -271,6 +311,8 @@ export interface BillingClientMonth {
   rows: BillingShipmentRow[];
   /** Documents of the month tied to no shipment, e.g. a monthly service-fee debit note. */
   others: (BillingDocSlot & { reference: string | null })[];
+  /** Documents of earlier months carried onto this month's statement. */
+  carriedIn: CarriedGroup[];
   statements: Record<StatementKind, BillingStatement>;
   summary: BillingSummary;
 }

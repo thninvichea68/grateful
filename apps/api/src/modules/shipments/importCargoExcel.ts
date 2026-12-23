@@ -1,6 +1,6 @@
 import ExcelJS from 'exceljs';
 import { Readable } from 'node:stream';
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import {
   CUT_STOCK_CATEGORY_LABEL,
   type CutStockCategory,
@@ -98,7 +98,8 @@ const nameKey = (v: string) => v.toUpperCase().replace(/[^A-Z0-9]/g, '');
 /** "II. Raw Material" → "II. RAW MATERIAL", as the import schedule writes it. */
 const materialOf = (c: CutStockCategory) => CUT_STOCK_CATEGORY_LABEL[c].toUpperCase();
 
-async function masterList(clientId: string) {
+/** The client's items on one CDC master list (left out: its current list). */
+async function masterList(clientId: string, masterListId?: string) {
   const [client] = await db
     .select({ code: clients.code, name: clients.name })
     .from(clients)
@@ -113,7 +114,15 @@ async function masterList(clientId: string) {
       unitPrice: cutStockItems.unitPrice,
     })
     .from(cutStockItems)
-    .where(and(eq(cutStockItems.clientId, clientId), isNull(cutStockItems.deletedAt)))
+    .where(
+      and(
+        eq(cutStockItems.clientId, clientId),
+        masterListId
+          ? eq(cutStockItems.masterListId, masterListId)
+          : sql`${cutStockItems.masterListId} = cdc_current_list(${clientId}, current_date)`,
+        isNull(cutStockItems.deletedAt),
+      ),
+    )
     .orderBy(asc(cutStockItems.category), asc(cutStockItems.lineNo));
   return { client, items };
 }
@@ -137,8 +146,9 @@ function cellRaw(cell: ExcelJS.Cell): unknown {
 /** The blank import template, with the client's CDC master list as an ITEM dropdown and a reference sheet. */
 export async function buildImportCargoTemplate(
   clientId: string,
+  masterListId?: string,
 ): Promise<{ buffer: Buffer; fileName: string }> {
-  const { client, items } = await masterList(clientId);
+  const { client, items } = await masterList(clientId, masterListId);
   const wb = new ExcelJS.Workbook();
   wb.creator = 'Grateful Solutions Logistics Command Center';
   const ws = wb.addWorksheet('Import Invoices', { views: [{ state: 'frozen', ySplit: 1 }] });
@@ -221,8 +231,9 @@ export async function parseImportCargoWorkbook(
   buffer: Buffer,
   fileName: string,
   clientId: string,
+  masterListId?: string,
 ): Promise<ImportCargoExcelParseResult> {
-  const { client, items } = await masterList(clientId);
+  const { client, items } = await masterList(clientId, masterListId);
   const byName = new Map(items.map((i) => [nameKey(i.name), i]));
   const wb = new ExcelJS.Workbook();
   const ws = /\.csv$/i.test(fileName)

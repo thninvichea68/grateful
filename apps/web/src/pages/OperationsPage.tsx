@@ -10,6 +10,8 @@ import { useDeclarationRegister, useDocuments } from '../features/admin';
 import { useLookups } from '../features/hooks';
 import { Modal, Pager, TableState, ui } from '../components/ui';
 import { SearchBox } from '../components/SearchBox';
+import { MonthInput } from '../components/MonthInput';
+import { monthFilter } from '../lib/period';
 import { DocumentUploadModal } from '../components/DocumentUpload';
 import { fmtDate } from '../lib/format';
 import { DocumentTable } from './DocumentsPage';
@@ -23,7 +25,8 @@ export function OperationsPage() {
     page: Number(params.get('page') ?? 1),
     pageSize: Number(params.get('pageSize') ?? 50),
     q: params.get('q') || undefined,
-    month: params.get('month') || undefined,
+    // The current month unless another (or All) is picked.
+    month: monthFilter(params),
     clientId: params.get('clientId') || undefined,
     direction: params.get('direction') || undefined,
     ledger: params.get('ledger') || undefined,
@@ -53,11 +56,10 @@ export function OperationsPage() {
               onChange={(e) => set('q', e.target.value.trim())}
               aria-label="Search"
             />
-            <input
-              type="month"
-              className={ui.input}
+            <MonthInput
               value={q.month ?? ''}
-              onChange={(e) => set('month', e.target.value)}
+              onChange={(m) => set('month', m || 'all')}
+              placeholder="All months"
               aria-label="Month"
             />
             <select

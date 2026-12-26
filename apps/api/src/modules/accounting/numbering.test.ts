@@ -1076,13 +1076,9 @@ describe('the agency invoice / THC paid in another month than the declaration', 
     const cands = (
       await acc('get', `/billing/${b.jr.id}/agency-candidates`, { query: { month: '2026-10' } })
     ).body as { declareNo: string }[];
-    expect(cands.map((c) => c.declareNo)).toEqual(['I 411']);
+    // The later one first, then the month's own (a late THC).
+    expect(cands.map((c) => c.declareNo)).toEqual(['I 411', 'E 410']);
 
-    // Only a date in a month before the declaration's.
-    const late = await acc('post', `/billing/${b.jr.id}/agency`, {
-      body: { declarationId: s.declarationId, date: '2026-11-02' },
-    });
-    expect(late.status).toBe(422);
     const opened = await acc('post', `/billing/${b.jr.id}/agency`, {
       body: { declarationId: s.declarationId, date: '2026-10-30' },
     });
@@ -1131,6 +1127,73 @@ describe('the agency invoice / THC paid in another month than the declaration', 
         dnTotal: '35.00',
       },
     ]);
+  });
+
+  it('"+ Invoice/THC DIS" bills a late THC after the services, which stay as they are', async () => {
+    const s = await history(b.jr.id, 'I 450', '2026-11-02', {});
+    await checkSummary(s.id, '0');
+    // The approved summary made the services' DIS already.
+    const [made] = (
+      await db.execute(
+        sql`SELECT id, status FROM disbursements WHERE accounting_record_id = ${s.id}`,
+      )
+    ).rows as { id: string; status: string }[];
+    if (made!.status === 'DRAFT')
+      expect((await acc('post', `/docs/disbursements/${made!.id}/issue`)).status).toBe(200);
+    const first = (await acc('get', '/docs/disbursements/prefill', { query: { recordId: s.id } }))
+      .body;
+    const before = await ledgerOf('2026-11');
+    const candidates = async () =>
+      (await acc('get', `/billing/${b.jr.id}/agency-candidates`, { query: { month: '2026-12' } }))
+        .body as { declareNo: string; declarationId: string }[];
+    const [cand] = (await candidates()).filter((c) => c.declareNo === 'I 450');
+    expect(cand).toBeDefined();
+
+    const opened = await acc('post', `/billing/${b.jr.id}/agency`, {
+      body: { declarationId: cand!.declarationId, date: '2026-12-31' },
+    });
+    expect(opened.status).toBe(201);
+    const late = (
+      await acc('get', '/docs/disbursements/prefill', {
+        query: { recordId: opened.body.recordId },
+      })
+    ).body;
+    const dis = await acc('post', '/docs/disbursements', {
+      body: { ...late, lines: [{ ...late.lines[0], unitPrice: '430' }] },
+    });
+    expect(dis.status).toBe(201);
+    expect((await acc('post', `/docs/disbursements/${dis.body.id}/issue`)).status).toBe(200);
+    // The same shipment details as the services' DIS.
+    const {
+      accountingRecordId: _a,
+      disNo: _n,
+      disDate: _d,
+      exchangeRate: _r,
+      lines: _l,
+      ...details
+    } = first;
+    expect(late).toMatchObject({ ...details, disDate: '2026-12-31' });
+    expect(await ledgerOf('2026-12')).toMatchObject([
+      { kind: 'AGENCY', declareNo: 'I 450', invNo: null, dnNo: null, disTotal: '430.00' },
+    ]);
+    expect(await ledgerOf('2026-11')).toEqual(before);
+    expect((await candidates()).some((c) => c.declareNo === 'I 450')).toBe(false);
+  });
+
+  it('a THC billed with the services cannot be billed again late', async () => {
+    const s = await history(b.jr.id, 'I 451', '2026-11-02', {});
+    await checkSummary(s.id, '210');
+    const cands = (
+      await acc('get', `/billing/${b.jr.id}/agency-candidates`, { query: { month: '2026-12' } })
+    ).body as { declareNo: string }[];
+    expect(cands.some((c) => c.declareNo === 'I 451')).toBe(false);
+    const [d] = (
+      await db.execute(sql`SELECT id FROM customs_declarations WHERE declare_no = 'I 451'`)
+    ).rows as { id: string }[];
+    const again = await acc('post', `/billing/${b.jr.id}/agency`, {
+      body: { declarationId: d!.id, date: '2026-12-31' },
+    });
+    expect(again.status).toBe(422);
   });
 
   it('"+ Invoice/THC DIS" for a shipment with no declare no. yet: an estimated declare date, the number later', async () => {

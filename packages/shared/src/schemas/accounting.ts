@@ -422,6 +422,10 @@ export const BILLING_LIST_COLUMNS = [
   'freight',
   'total',
   'status',
+  // Record summaries only.
+  'type',
+  'invNo',
+  'port',
 ] as const;
 export type BillingListColumn = (typeof BILLING_LIST_COLUMNS)[number];
 /** Column → the values kept, as the API returns them ('' for a blank cell). */
@@ -466,6 +470,9 @@ export const creditNoteReviewQuerySchema = paginationQuerySchema.extend({
   month: z.coerce.number().int().min(1).max(12).optional(),
   year: z.coerce.number().int().min(2000).max(2100).optional(),
   review: z.enum(CREDIT_NOTE_REVIEW_STATUSES).optional(),
+  /** Excel-style header filters (JSON) and sort ("key" / "-key"). */
+  filters: headerFiltersParam.optional(),
+  sort: z.string().max(41).optional(),
 });
 /** Sidebar → Credit Note: every credit note, by document status. */
 export const creditNoteListQuerySchema = creditNoteReviewQuerySchema.omit({ review: true }).extend({
@@ -553,6 +560,8 @@ export interface CreditNoteReviewRow {
 /** A row of Accounting → Expense to Clients (submitted record summaries to check). */
 export interface RecordSummaryReviewRow {
   id: string;
+  /** Reference number, RS26-001. */
+  number: string;
   date: string;
   clientId: string;
   clientCode: string;
@@ -591,6 +600,11 @@ export interface BillingDoc {
   clientName: string;
   accountingRecordId: string | null;
   declareNo: string | null;
+  /**
+   * Tax invoice, disbursement or debit note: its shipment's customs declaration, live. One tied
+   * to no ledger entry finds its shipment by the bill of lading. Null without a declare no.
+   */
+  declared?: { no: string; date: string } | null;
   header: Record<string, string | null>;
   lines: {
     id: string;

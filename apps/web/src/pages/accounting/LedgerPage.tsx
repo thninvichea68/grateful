@@ -32,6 +32,9 @@ const CHEA_LABEL: Record<string, string> = {
 };
 const money = { kind: 'number', format: m } as const;
 const asDate = { kind: 'date', format: fmtDate } as const;
+/** A rate with its unit: 4,076 KHR. */
+const khr = (v: string | number | null | undefined) =>
+  v == null || v === '' ? '-' : `${fmtNum(v, 0)} KHR`;
 
 /** The table's columns, keyed as the API's header filters. */
 const COLUMNS: {
@@ -49,10 +52,10 @@ const COLUMNS: {
   { key: 'declareDate', label: 'Date', ...asDate },
   { key: 'client', label: 'Client' },
   { key: 'inv', label: 'INV' },
-  { key: 'dis', label: 'Disbursement' },
+  { key: 'dis', label: 'DIS' },
   { key: 'dn', label: 'DN' },
   { key: 'invDate', label: 'Date (INV)', ...asDate },
-  { key: 'exchangeRate', label: 'Exchange Rate', ...money, format: (v) => fmtNum(v, 0) },
+  { key: 'exchangeRate', label: 'Rate', ...money, format: khr },
   { key: 'weekday', label: 'Weekday' },
   { key: 'clearFee', label: 'Clear Fee', ...money },
   { key: 'thc', label: 'THC', ...money },
@@ -326,7 +329,7 @@ export function LedgerPage() {
                   <td>{docNo(r, 'disbursements', r.disNo)}</td>
                   <td>{docNo(r, 'debit-notes', r.dnNo)}</td>
                   <td>{fmtDate(r.invDate)}</td>
-                  <td>{fmtNum(r.exchangeRate, 0)}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>{khr(r.exchangeRate)}</td>
                   <td>{weekday(r.invDate)}</td>
                   {[
                     r.clearFee,

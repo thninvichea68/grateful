@@ -349,6 +349,12 @@ export const creditNoteLines = pgTable(
 
 export const recordSummaries = pgTable('record_summaries', {
   ...docHeader(),
+  /**
+   * Reference number, as a credit note's: RS26-001, one sequence per year of the summary date
+   * (number_sequences key RECORD_SUMMARY:<year>). A row inserted without one gets the next
+   * from the record_summary_number trigger (migration 0095).
+   */
+  rsNo: text('rs_no').notNull().unique(),
   direction: directionEnum('direction').notNull(),
   transportMode: transportModeEnum('transport_mode').notNull(),
   loadType: loadTypeEnum('load_type').notNull(),

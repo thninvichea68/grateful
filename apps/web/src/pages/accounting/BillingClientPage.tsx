@@ -273,7 +273,7 @@ function Workspace({
                     {r.kind === 'AGENCY' && (
                       <span
                         className={b.small}
-                        title="The agency invoice / THC, billed in the month it was paid. The services follow in the declare month."
+                        title="The agency invoice / THC, billed in the month it was paid. The services are billed in the declare month."
                       >
                         Invoice/THC only
                       </span>

@@ -666,6 +666,20 @@
       "when": 1797200000000,
       "tag": "0094_ledger_statement_month",
       "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1797300000000,
+      "tag": "0095_record_summary_no",
+      "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1797400000000,
+      "tag": "0096_consignee_caps",
+      "breakpoints": true
     }
   ]
 }

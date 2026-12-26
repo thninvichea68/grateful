@@ -6,6 +6,8 @@ import { useLookups } from '../../features/hooks';
 import { ErrorBanner, Pager, TableState, ui } from '../../components/ui';
 import { Pill } from '../../components/StatusPill';
 import { SearchBox } from '../../components/SearchBox';
+import { MonthInput } from '../../components/MonthInput';
+import { monthFilter } from '../../lib/period';
 import { useToast } from '../../components/Toast';
 import { fmtDate, fmtMoney } from '../../lib/format';
 import { BillingSections } from './billingParts';
@@ -30,7 +32,8 @@ export function ReceiptsPage() {
     q: params.get('q') || undefined,
     clientId: params.get('clientId') || undefined,
     status: params.get('status') || undefined,
-    month: params.get('month') || undefined,
+    // The current month unless another (or All) is picked.
+    month: monthFilter(params),
   };
   const list = useReceipts(q);
   const set = (k: string, v: string) => {
@@ -74,11 +77,10 @@ export function ReceiptsPage() {
               onChange={(e) => set('q', e.target.value.trim())}
               aria-label="Search"
             />
-            <input
-              type="month"
-              className={ui.input}
+            <MonthInput
               value={q.month ?? ''}
-              onChange={(e) => set('month', e.target.value)}
+              onChange={(m) => set('month', m || 'all')}
+              placeholder="All months"
               aria-label="Month received"
               title="Month received"
             />

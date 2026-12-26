@@ -249,7 +249,7 @@ function addCreditNoteSheet(
     ws.getCell(row, 5).value = Number(l.unitPrice) || 0;
     ws.getCell(row, 6).value = {
       // The processing fee: the document's VAT on top (10% → ×1.1), as in the system.
-      formula: isVatChargedLine(l.description)
+      formula: isVatChargedLine(l.description, l.mark)
         ? `ROUND(ROUND(C${row}*E${row},2)*${vatFactor(d.header.vatRate ?? undefined)},2)`
         : `ROUND(C${row}*E${row},2)`,
       result: Number(l.subtotal) || 0,

@@ -338,6 +338,24 @@ accountingRouter.get(
     res.json(await docs.listCreditNoteReview({ ...q, clientIds: scopeClients(req) }));
   },
 );
+/** A Broker Payments column's values for its header filter, under the list's other filters. */
+accountingRouter.get(
+  '/credit-notes/review/values',
+  requirePermission('accounting:read'),
+  async (req, res) => {
+    const {
+      column,
+      page: _p,
+      pageSize: _s,
+      sort: _sort,
+      ...q
+    } = parse(creditNoteReviewQuerySchema.extend({ column: z.string().max(40) }), req.query);
+    if (q.clientId) assertClientAllowed(req, q.clientId);
+    res.json(
+      await docs.creditNoteReviewColumnValues(column, { ...q, clientIds: scopeClients(req) }),
+    );
+  },
+);
 /** Accounting → Expense to Clients: Operations' submitted record summaries to check. */
 accountingRouter.get(
   '/record-summaries/review',
@@ -348,12 +366,48 @@ accountingRouter.get(
     res.json(await docs.listRecordSummaryReview({ ...q, clientIds: scopeClients(req) }));
   },
 );
+/** An Expense to Clients column's values for its header filter, under the list's other filters. */
+accountingRouter.get(
+  '/record-summaries/review/values',
+  requirePermission('accounting:read'),
+  async (req, res) => {
+    const {
+      column,
+      page: _p,
+      pageSize: _s,
+      sort: _sort,
+      ...q
+    } = parse(creditNoteReviewQuerySchema.extend({ column: z.string().max(40) }), req.query);
+    if (q.clientId) assertClientAllowed(req, q.clientId);
+    res.json(
+      await docs.recordSummaryReviewColumnValues(column, { ...q, clientIds: scopeClients(req) }),
+    );
+  },
+);
 /** Sidebar → Credit Note: every credit note (drafts too) with shipment details. */
 accountingRouter.get('/credit-notes/list', async (req, res) => {
   const q = parse(creditNoteListQuerySchema, req.query);
   if (q.clientId) assertClientAllowed(req, q.clientId);
   res.json(
     await docs.listCreditNoteReview({ ...q, allStatuses: true, clientIds: scopeClients(req) }),
+  );
+});
+/** A Credit Note list column's values for its header filter, under the list's other filters. */
+accountingRouter.get('/credit-notes/list/values', async (req, res) => {
+  const {
+    column,
+    page: _p,
+    pageSize: _s,
+    sort: _sort,
+    ...q
+  } = parse(creditNoteListQuerySchema.extend({ column: z.string().max(40) }), req.query);
+  if (q.clientId) assertClientAllowed(req, q.clientId);
+  res.json(
+    await docs.creditNoteReviewColumnValues(column, {
+      ...q,
+      allStatuses: true,
+      clientIds: scopeClients(req),
+    }),
   );
 });
 accountingRouter.patch(
@@ -490,7 +544,7 @@ accountingRouter.post(
     res.status(201).json(await billing.createDrafts(clientId, input, req));
   },
 );
-/** Declarations whose agency invoice / THC can be billed in this (earlier) month. */
+/** Declarations whose agency invoice / THC can be billed in this month. */
 accountingRouter.get('/billing/:clientId/agency-candidates', async (req, res) => {
   const { clientId } = parse(clientParam, req.params);
   assertClientVisible(req, clientId, 'Client');

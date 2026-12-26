@@ -192,10 +192,31 @@ async function issuedDisOf(tx: Tx, agencyId: string): Promise<string | null> {
 }
 
 /**
+ * Where declaration `d` has its THC / HBL fee billed (or about to be) with the services: a
+ * priced line on its services' DIS ("DIS488") or record summary. Null when nowhere. The
+ * pattern is isThcLine's, without backslashes.
+ */
+const THC_WITH_SERVICES = sql`(
+  SELECT x.held FROM (
+    SELECT coalesce(t.dis_no, 'its draft DIS') AS held, 0 AS rank
+    FROM accounting_records v JOIN disbursements t ON t.accounting_record_id = v.id AND t.status <> 'VOID'
+    JOIN disbursement_lines l ON l.disbursement_id = t.id
+    WHERE v.declaration_id = d.id AND v.kind = 'SERVICE'
+      AND l.qty * l.unit_price > 0 AND l.description ~* '^[[:space:]]*(THC|HBL)([^a-z0-9_]|$)'
+    UNION ALL
+    SELECT 'its record summary', 1
+    FROM accounting_records v JOIN record_summaries r ON r.accounting_record_id = v.id AND r.status <> 'VOID'
+    JOIN record_summary_lines l ON l.record_summary_id = r.id
+    WHERE v.declaration_id = d.id AND v.kind = 'SERVICE'
+      AND l.qty * l.unit_price > 0 AND l.description ~* '^[[:space:]]*(THC|HBL)([^a-z0-9_]|$)'
+  ) x ORDER BY x.rank LIMIT 1)`;
+
+/**
  * The client's shipments that "+ Invoice/THC DIS" can bill in `month` (YYYY-MM), with no agency
  * row yet: declared in a later month (from DECLARE_MONTH_FROM on); a declaration still pending
- * (no number, its date an estimate) dated after the month; and shipments not declared yet, for
- * which an estimated declare date is asked.
+ * (no number, its date an estimate) dated after the month; shipments not declared yet, for
+ * which an estimated declare date is asked; and, for a THC invoice that came late, those
+ * declared in the month or before it whose THC was not billed with the services.
  */
 export async function agencyCandidates(
   tx: DbOrTx,
@@ -216,6 +237,16 @@ export async function agencyCandidates(
             AND (d.declare_no IS NULL OR d.declare_date >= ${DECLARE_MONTH_FROM}::date)
             AND NOT EXISTS (SELECT 1 FROM accounting_records g WHERE g.declaration_id = d.id AND g.kind = 'AGENCY')
           UNION ALL
+          SELECT d.id, s.id, d.declare_no, to_char(d.declare_date, 'YYYY-MM-DD'), s.reference,
+                 s.hbl_no, to_char(s.thc_hbl_date, 'YYYY-MM-DD'), 3
+          FROM customs_declarations d JOIN shipments s ON s.id = d.shipment_id AND s.deleted_at IS NULL
+          JOIN clients c ON c.id = s.client_id AND c.thc_billed_apart
+          WHERE s.client_id = ${clientId} AND d.declare_no IS NOT NULL
+            AND d.declare_date >= ${DECLARE_MONTH_FROM}::date
+            AND to_char(d.declare_date, 'YYYY-MM') <= ${month}
+            AND NOT EXISTS (SELECT 1 FROM accounting_records g WHERE g.declaration_id = d.id AND g.kind = 'AGENCY')
+            AND ${THC_WITH_SERVICES} IS NULL
+          UNION ALL
           SELECT NULL, s.id, NULL, NULL, s.reference, s.hbl_no, to_char(s.thc_hbl_date, 'YYYY-MM-DD'), 2
           FROM shipments s JOIN clients c ON c.id = s.client_id AND c.thc_billed_apart
           WHERE s.client_id = ${clientId} AND s.deleted_at IS NULL
@@ -223,7 +254,7 @@ export async function agencyCandidates(
             AND NOT EXISTS (SELECT 1 FROM customs_declarations y WHERE y.shipment_id = s.id)
         ) x
         ORDER BY rank, "declareDate", "declareNo", "shipmentReference" DESC
-        LIMIT 200`,
+        LIMIT 500`,
   );
   return rows.map(({ rank: _rank, ...c }) => c);
 }
@@ -292,6 +323,8 @@ async function agencyDeclaration(
  * declaration, before the services. Opens its AGENCY ledger row dated `date`, with a DIS number
  * in that month's order; its DIS is then made and issued like any other. The record summary,
  * checked later, leaves the THC off the services' DIS and keeps an issued agency DIS as it is.
+ * A THC invoice that came late is billed the same way in the declare month or after it: the
+ * services' documents stay as they are, and must not hold the THC already.
  */
 export async function openAgencyLine(
   tx: Tx,
@@ -310,13 +343,15 @@ export async function openAgencyLine(
     agencyDisNo: string | null;
     agencyId: string | null;
     serviceDisIssued: string | null;
+    thcHeld: string | null;
   }>(
     tx,
     sql`SELECT s.client_id AS "clientId", coalesce(d.port_id, s.clearance_port_id) AS "portId",
                d.declare_no AS "declareNo", to_char(d.declare_date, 'YYYY-MM-DD') AS "declareDate",
                s.reference, c.thc_billed_apart AS "thcBilledApart", g.id AS "agencyId", g.dis_no AS "agencyDisNo",
                (SELECT t.dis_no FROM accounting_records a JOIN disbursements t ON t.accounting_record_id = a.id
-                 WHERE a.declaration_id = d.id AND a.kind = 'SERVICE' AND t.status = 'ISSUED' LIMIT 1) AS "serviceDisIssued"
+                 WHERE a.declaration_id = d.id AND a.kind = 'SERVICE' AND t.status = 'ISSUED' LIMIT 1) AS "serviceDisIssued",
+               ${THC_WITH_SERVICES} AS "thcHeld"
         FROM customs_declarations d JOIN shipments s ON s.id = d.shipment_id AND s.deleted_at IS NULL
         JOIN clients c ON c.id = s.client_id
         LEFT JOIN accounting_records g ON g.declaration_id = d.id AND g.kind = 'AGENCY'
@@ -327,6 +362,7 @@ export async function openAgencyLine(
   // Still pending (no number): billed on its estimated declare date, numbered on the shipment later.
   if (!d.declareDate) throw businessRule('Enter the estimated declare date');
   const declareDate = d.declareDate;
+  const pending = !d.declareNo;
   d.declareNo ??= `${d.reference} (declare no. pending)`;
   if (d.agencyId)
     throw conflict(
@@ -336,11 +372,18 @@ export async function openAgencyLine(
     throw businessRule(
       "This client's THC is billed with the services in the declare month (client setting)",
     );
-  if (input.date < DECLARE_MONTH_FROM || input.date.slice(0, 7) >= declareDate.slice(0, 7))
+  const late = input.date.slice(0, 7) >= declareDate.slice(0, 7);
+  if (pending && late)
     throw businessRule(
-      `The Invoice/THC DIS date must be in a month before ${d.declareNo}'s declare date (${declareDate})`,
+      `The Invoice/THC DIS date must be in a month before ${d.declareNo}'s estimated declare date (${declareDate})`,
     );
-  if (d.serviceDisIssued)
+  if (input.date < DECLARE_MONTH_FROM || declareDate < DECLARE_MONTH_FROM)
+    throw businessRule(
+      `An Invoice/THC DIS is only for shipments declared, and THC billed, from ${DECLARE_MONTH_FROM} on`,
+    );
+  if (late && d.thcHeld)
+    throw businessRule(`The THC / HBL fee of ${d.declareNo} is already on ${d.thcHeld}`);
+  if (!late && d.serviceDisIssued)
     throw businessRule(
       `${d.serviceDisIssued} of ${d.declareNo} is issued already and may hold its THC. Cancel it first.`,
     );
@@ -369,7 +412,7 @@ export async function openAgencyLine(
       entity: 'accounting_record',
       entityId: row!.id,
       after: row,
-      reason: `Agency invoice / THC of ${d.declareNo} billed on ${input.date}, before its declaration (${declareDate})`,
+      reason: `Agency invoice / THC of ${d.declareNo} billed on ${input.date}, ${late ? 'after its services' : 'before its declaration'} (${declareDate})`,
     },
     req,
   );

@@ -1269,6 +1269,8 @@ describe('billing documents', () => {
           ...pre,
           lines: [
             line('EXPORT PROCESSING FEE', '100', '1', 'VAT 10%'),
+            // Another service marked VAT: on the tax invoice too, VAT on top.
+            line('CONSULTING FEE', '50', '1', 'VAT 10%'),
             line('CUSTOMS PROCESSING FEE', '20', '1', 'Receipt'),
             line('WAREHOUSE / STORAGE FEE', '10', '1', 'Receipt'),
             line('HBL FEE', '30', '1', 'Receipt'),
@@ -1302,6 +1304,46 @@ describe('billing documents', () => {
           .set(h)
       ).body;
     expect((await queue('UNCHECKED')).data.map((r: { id: string }) => r.id)).toContain(rs.body.id);
+    // Excel-style header filters, as on Broker Payments.
+    const rsGet = (path: string, query: object) =>
+      request(app).get(`/api/v1/accounting/record-summaries/review${path}`).query(query).set(h);
+    const no = rs.body.number as string;
+    expect((await rsGet('/values', { column: 'number' })).body).toContain(no);
+    expect((await rsGet('/values', { column: 'status' })).body).toEqual(['UNCHECKED']);
+    expect((await rsGet('/values', { column: 'nope' })).status).toBe(400);
+    const kept = (f: object) => rsGet('', { filters: JSON.stringify(f), sort: '-number' });
+    const hit = (await kept({ number: [no] })).body;
+    expect(hit.data.map((r: { id: string }) => r.id)).toEqual([rs.body.id]);
+    expect(hit.counts.total).toBe(1);
+    expect((await kept({ number: ['RS26-999'] })).body.counts.total).toBe(0);
+    // The same on Operations' own Record Summary list; Status as that list shows it.
+    const docsGet = (path: string, query: object) =>
+      request(app).get(`/api/v1/accounting/docs/record-summaries${path}`).query(query).set(h);
+    expect((await docsGet('/values', { column: 'number' })).body).toContain(no);
+    expect((await docsGet('/values', { column: 'status' })).body).toContain('ISSUED');
+    const own = async (f: object) =>
+      (await docsGet('', { filters: JSON.stringify(f), sort: 'number', dir: 'desc' })).body.data;
+    expect(
+      (await own({ number: [no], status: ['ISSUED'] })).map((r: { id: string }) => r.id),
+    ).toEqual([rs.body.id]);
+    expect(await own({ number: [no], status: ['DRAFT'] })).toHaveLength(0);
+    // Every column can be opened and sorted by.
+    for (const column of [
+      'client',
+      'type',
+      'declareNo',
+      'date',
+      'invNo',
+      'quantity',
+      'port',
+      'freight',
+      'total',
+    ]) {
+      expect((await rsGet('/values', { column })).status).toBe(200);
+      expect((await rsGet('', { sort: column })).status).toBe(200);
+      expect((await docsGet('/values', { column })).status).toBe(200);
+      expect((await docsGet('', { sort: column, dir: 'asc' })).status).toBe(200);
+    }
     expect((await led()).dnTotal).toBe(before.dnTotal);
     // Operations can't check their own summaries.
     expect(
@@ -1322,17 +1364,17 @@ describe('billing documents', () => {
     await review('REVIEWED').expect(200);
     expect((await queue()).counts).toMatchObject({ checked: 1 });
     const after = await led();
-    // INV = processing fee; DIS = the receipt lines; DN = the rest; THC = the HBL fee.
+    // INV = the lines marked VAT; DIS = the receipt lines; DN = the rest; THC = the HBL fee.
     expect(after).toMatchObject({
-      invRevenue: '100.00',
-      vat: '10.00',
+      invRevenue: '150.00',
+      vat: '15.00',
       thc: '30.00',
       disTotal: '75.00',
       dnTotal: '205.00',
     });
     // Net profit = INV + REIM + DN − (Clear Fee + THC + CM + Other Pay).
     expect(Number(after.netProfit)).toBeCloseTo(
-      100 +
+      150 +
         75 +
         205 -
         (Number(after.clearFee) + 30 + Number(after.commission) + Number(after.otherPay)),
@@ -1350,6 +1392,10 @@ describe('billing documents', () => {
         l.description,
         l.unitPrice,
       ]);
+    expect(await prefillOf('tax-invoices')).toEqual([
+      ['កំរៃសេវាបំពេញបែបបទនាំចេញ / EXPORT PROCESSING FEE', '100'],
+      ['CONSULTING FEE', '50'],
+    ]);
     expect(await prefillOf('disbursements')).toEqual([
       ['CUSTOMS PROCESSING FEE', '20'],
       ['WAREHOUSE / STORAGE FEE', '10'],
@@ -1376,7 +1422,7 @@ describe('billing documents', () => {
     const tax = (
       await request(app).get(`/api/v1/accounting/docs/tax-invoices/${taxDraft!.id}`).set(h)
     ).body;
-    expect(tax.lines.map((l: { unitPrice: string }) => Number(l.unitPrice))).toEqual([100]);
+    expect(tax.lines.map((l: { unitPrice: string }) => Number(l.unitPrice))).toEqual([100, 50]);
     // Checking again doesn't make a second set.
     await review('UNCHECKED').expect(200);
     await review('CHECKED').expect(200);
@@ -1387,7 +1433,7 @@ describe('billing documents', () => {
       .post(`/api/v1/accounting/docs/tax-invoices/${tax.id}/issue`)
       .set(h)
       .expect(200);
-    expect(await led()).toMatchObject({ invNo: tax.number, invRevenue: '100.00' });
+    expect(await led()).toMatchObject({ invNo: tax.number, invRevenue: '150.00' });
 
     // Revised: back to Operations as a draft with the note; its amounts leave the ledger.
     await review('REVISED', 'THC should be 35').expect(200);
@@ -1399,13 +1445,13 @@ describe('billing documents', () => {
       reviewStatus: 'REVISED',
       reviewNote: 'THC should be 35',
     });
-    expect(await led()).toMatchObject({ invRevenue: '100.00', thc: '0.00', dnTotal: '0.00' });
+    expect(await led()).toMatchObject({ invRevenue: '150.00', thc: '0.00', dnTotal: '0.00' });
     await request(app)
       .post(`/api/v1/accounting/docs/record-summaries/${rs.body.id}/issue`)
       .set(h)
       .expect(200);
     await review('CHECKED').expect(200);
-    expect((await led()).invRevenue).toBe('100.00');
+    expect((await led()).invRevenue).toBe('150.00');
 
     // Cancelling the summary hands the amounts back to the issued documents.
     await request(app)
@@ -1414,7 +1460,7 @@ describe('billing documents', () => {
       .send({ reason: 'Wrong lines' })
       .expect(200);
     expect(await led()).toMatchObject({
-      invRevenue: '100.00',
+      invRevenue: '150.00',
       thc: '0.00',
       disTotal: '0.00',
       dnTotal: '0.00',
@@ -1429,7 +1475,7 @@ describe('billing documents', () => {
       .get(`/api/v1/accounting/docs/record-summaries/${rs.body.id}`)
       .set(h)
       .expect(404);
-    expect(await led()).toMatchObject({ invRevenue: '100.00', thc: '0.00', dnTotal: '0.00' });
+    expect(await led()).toMatchObject({ invRevenue: '150.00', thc: '0.00', dnTotal: '0.00' });
   });
 
   it('a record summary can start from a shipment not declared yet, found by its reference', async () => {
@@ -1516,12 +1562,29 @@ describe('billing documents', () => {
       grossWeightKg: '8800',
     });
     expect(pre.summaryDate > '2026-08-21').toBe(true);
+    // DECLARE DATE prints the shipping plan's date, not the summary's issue date.
+    expect(pre.declareDate).toBe('2026-08-21');
     const rs = await request(app)
       .post('/api/v1/accounting/docs/record-summaries')
       .set(h)
       .send(typedLines(pre))
       .expect(201);
     expect(rs.body.accountingRecordId).toBeNull();
+    // A reference number, as a credit note's: RS + the summary date's year + a running number.
+    expect(rs.body.number).toMatch(new RegExp(`^RS${String(pre.summaryDate).slice(2, 4)}-\\d{3}$`));
+    const saved = await request(app)
+      .get(`/api/v1/accounting/docs/record-summaries/${rs.body.id}`)
+      .set(h)
+      .expect(200);
+    expect(saved.body.number).toBe(rs.body.number);
+    expect(saved.body.header.declareDate).toBe('2026-08-21');
+    // Found by its number in the list.
+    const found = await request(app)
+      .get('/api/v1/accounting/docs/record-summaries')
+      .query({ q: rs.body.number })
+      .set(h)
+      .expect(200);
+    expect(found.body.data.map((d: { id: string }) => d.id)).toEqual([rs.body.id]);
     expect((await picker()).map((r: { declarationId: string }) => r.declarationId)).not.toContain(
       declarationId,
     );
@@ -2085,9 +2148,22 @@ describe('customs broker: Credit Note only', () => {
       status: 'DRAFT',
     });
 
+    // Excel-style header filters on the broker's own list; Status as that list shows it.
+    const listValues = async (column: string) =>
+      (await api('get', '/credit-notes/list/values').query({ column })).body;
+    const listKept = async (f: object) =>
+      (await api('get', '/credit-notes/list').query({ filters: JSON.stringify(f), sort: '-total' }))
+        .body.data;
+    expect(await listValues('declareNo')).toEqual(['I 122050']);
+    expect(await listValues('status')).toEqual(['DRAFT']);
+    expect(await listKept({ status: ['DRAFT'], type: ['IMPORT'] })).toHaveLength(1);
+    expect(await listKept({ status: ['ISSUED'] })).toHaveLength(0);
+    expect((await api('get', '/credit-notes/list/values').query({ column: 'x' })).status).toBe(400);
+
     // Submitted: it waits for accounting's check before it reaches the Monthly Ledger.
     expect((await api('post', `/docs/credit-notes/${cn.body.id}/issue`)).status).toBe(200);
     expect((await mine()).status).toBe('ISSUED');
+    expect(await listValues('status')).toEqual(['ISSUED']);
     expect(
       (await api('get', '/credit-notes/list').query({ status: 'DRAFT' })).body.data,
     ).toHaveLength(0);
@@ -2149,6 +2225,25 @@ describe('customs broker: Credit Note only', () => {
     expect((await review()).body.data[0].reviewStatus).toBe('CHECKED');
     expect((await review().query({ review: 'UNCHECKED' })).body.data).toHaveLength(0);
     expect((await review().query({ q: 'I122050', direction: 'IMPORT' })).body.data).toHaveLength(1);
+    // Excel-style header filters: a column's values, then keeping some of them.
+    const values = (column: string) =>
+      request(app)
+        .get('/api/v1/accounting/credit-notes/review/values')
+        .query({ year: 2026, column })
+        .set(acc);
+    expect((await values('declareNo')).body).toEqual(['I 122050']);
+    expect((await values('number')).body).toEqual([cn.body.number]);
+    expect((await values('status')).body).toEqual(['CHECKED']);
+    expect((await values('nope')).status).toBe(400);
+    const kept = (f: Record<string, string[]>) =>
+      review().query({ filters: JSON.stringify(f), sort: '-total' });
+    const hit = (await kept({ declareNo: ['I 122050'], type: ['IMPORT'] })).body;
+    expect(hit.data).toHaveLength(1);
+    expect(hit.counts.total).toBe(1);
+    const miss = (await kept({ declareNo: ['I 999999'] })).body;
+    expect(miss.data).toHaveLength(0);
+    // The tabs count what the header filters leave.
+    expect(miss.counts.total).toBe(0);
 
     // An approval needs nothing from the broker: it doesn't reach their inbox.
     const inbox = async () => (await api('get', '/credit-notes/inbox')).body;
@@ -2165,6 +2260,7 @@ describe('customs broker: Credit Note only', () => {
     expect((await revise({})).status).toBe(400);
     expect((await revise({ message: 'LOLO should be 62.70' })).status).toBe(200);
     expect((await mine()).status).toBe('DRAFT');
+    expect(await listValues('status')).toEqual(['REVISED']);
     const fee = async () =>
       (await request(app).get('/api/v1/accounting/ledger').query({ year: '2026' }).set(acc)).body
         .data[0].clearFee;

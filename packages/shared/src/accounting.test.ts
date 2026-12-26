@@ -18,6 +18,8 @@ import {
   vatLabel,
   vatMark,
   recordSummaryItems,
+  recordSummaryLedger,
+  recordSummaryLedgerGroup,
 } from './accounting';
 import { computeCutStockBalance, wouldOverImport } from './cutstock';
 import { toMoneyString, sumMoney, round2 } from './money';
@@ -255,6 +257,24 @@ describe('credit note / record summary lines (processing fee + 10% VAT)', () => 
       ]),
     ).toBe(265);
   });
+  it('bills another service marked VAT on the tax invoice, with VAT on top', () => {
+    const consult = { description: 'CONSULTING FEE', mark: 'VAT 10%', qty: 1, unitPrice: 50 };
+    expect(isVatChargedLine(consult.description, consult.mark)).toBe(true);
+    expect(chargeLineAmount(consult)).toBe(55);
+    expect(recordSummaryLedgerGroup(consult.description, consult.mark)).toBe('INV');
+    // Its Mark follows the document's percent, as the processing fee's does.
+    expect(vatMark(consult, 12)).toBe('VAT 12%');
+    // Without the VAT Mark it is a pass-through on the debit note.
+    expect(chargeLineAmount({ ...consult, mark: '' })).toBe(50);
+    expect(recordSummaryLedgerGroup(consult.description, '')).toBe('DN');
+    expect(
+      recordSummaryLedger([
+        { description: 'IMPORT PROCESSING FEE', mark: 'VAT 10%', qty: 1, unitPrice: 150 },
+        consult,
+        { description: 'THC FEE', mark: 'Receipt', qty: 1, unitPrice: 300 },
+      ]),
+    ).toMatchObject({ invRevenue: 200, disTotal: 300, dnTotal: 0 });
+  });
 });
 
 describe('VAT percent from Settings → Invoice Management', () => {
@@ -316,7 +336,8 @@ describe('VAT percent from Settings → Invoice Management', () => {
     });
     expect(vatMark({ description: 'EXPORT PROCESSING FEE', mark: 'VAT 10%' }, 12)).toBe('VAT 12%');
     expect(vatMark({ description: 'EXPORT PROCESSING FEE', mark: 'Paid' }, 12)).toBe('Paid');
-    expect(vatMark({ description: 'THC FEE', mark: 'VAT 10%' }, 12)).toBe('VAT 10%');
+    // Any line marked VAT is a tax invoice line now: its Mark follows the percent too.
+    expect(vatMark({ description: 'CONSULTING FEE', mark: 'VAT 10%' }, 12)).toBe('VAT 12%');
     expect(recordSummaryItems('IMPORT', 12)[0]).toEqual(['IMPORT PROCESSING FEE', 'VAT 12%']);
   });
 });

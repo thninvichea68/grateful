@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import { createPortal } from 'react-dom';
 import { NavLink } from 'react-router-dom';
 import type { BillingStage } from '@gs/shared';
-import { useAuth } from '../../auth/AuthProvider';
 import { ui } from '../../components/ui';
 import { useToast } from '../../components/Toast';
 import { icons } from '../../layout/icons';
@@ -128,13 +127,12 @@ export function PackPrintMenu({
     );
   };
   const [exporting, setExporting] = useState(false);
-  const { user } = useAuth();
   const toast = useToast();
   const excel = async () => {
     setExporting(true);
     try {
       const { exportPackExcel } = await import('./packExport');
-      await exportPackExcel({ clientId, month, parts, preparedBy: user?.fullName ?? '', record });
+      await exportPackExcel({ clientId, month, parts, record });
       setOpen(false);
     } catch (e) {
       toast(e instanceof Error && e.message.startsWith('Nothing') ? e.message : 'Export failed.');

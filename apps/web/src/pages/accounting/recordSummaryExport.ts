@@ -2,11 +2,11 @@ import type { Borders, Cell, Font, Workbook, Worksheet } from 'exceljs';
 import { containerUnit, isVatChargedLine, vatFactor, type BillingDoc } from '@gs/shared';
 import type { CompanyInfo } from '../../features/accounting';
 import { saveBlob } from '../../lib/files';
-import { SHIPMENT_SEPARATOR, pricedLines, recordSummaryHeader } from '../print/PrintDocPage';
+import { SHIPMENT_SEPARATOR, recordSummaryHeader, summaryGroups } from '../print/PrintDocPage';
 
 /*
  * Excel for a Record Summary, built from what is on screen (the live preview) and laid out
- * like the sheet: letterhead with the logo, the boxed header, the gray item table with live
+ * like the sheet: letterhead with the logo, the boxed header, one block per bill with live
  * formulas. Same approach as the Credit Note export.
  */
 
@@ -83,11 +83,17 @@ export async function logoDataUrl(): Promise<string | null> {
 }
 
 const FONT = 'Calibri';
-// Table head and TOTAL row: the same gray as the credit note.
-const GRAY = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFBDBDBD' } } as const;
+const solid = (argb: string) => ({ type: 'pattern', pattern: 'solid', fgColor: { argb } }) as const;
+// The printed sheet's colours: navy table head and TOTAL, light blue headings, pale subtotals.
+const NAVY = 'FF0B1F45';
+const NAVY_FILL = solid(NAVY);
+const HEADING_FILL = solid('FFD9E6F8');
+const SUBTOTAL_FILL = solid('FFE6EBF6');
+const WHITE = { argb: 'FFFFFFFF' };
+const LINE = { style: 'thin', color: { argb: 'FFC5CFE0' } } as const;
 const BLACK = { style: 'thin', color: { argb: 'FF000000' } } as const;
 const UNDERLINE = { style: 'hair', color: { argb: 'FFC0C0C0' } } as const;
-const BOX = { top: BLACK, left: BLACK, bottom: BLACK, right: BLACK };
+const BOX = { top: LINE, left: LINE, bottom: LINE, right: LINE };
 /** Zero shows as "-", like the sheet. */
 const MONEY = '#,##0.00;-#,##0.00;"-"';
 const font = (extra: Partial<Font> = {}): Partial<Font> => ({ name: FONT, size: 10, ...extra });
@@ -187,9 +193,8 @@ export function addRecordSummarySheet(
       const cell = ws.getCell(head, i + 1);
       if (t) cell.value = t;
       Object.assign(cell, {
-        fill: GRAY,
-        border: BOX,
-        font: font({ bold: true }),
+        fill: NAVY_FILL,
+        font: font({ bold: true, color: WHITE }),
         alignment: { horizontal: 'center', vertical: 'middle' },
       });
     },
@@ -197,45 +202,105 @@ export function addRecordSummarySheet(
   ws.getRow(head).height = 18;
   r += 1;
 
-  const first = r;
-  const lines = pricedLines(d);
-  lines.forEach((l, i) => {
-    const row = r;
-    ws.mergeCells(row, 2, row, 3);
-    ws.getCell(row, 1).value = i + 1;
-    ws.getCell(row, 2).value = l.description;
-    ws.getCell(row, 4).value = Number(l.qty) || 0;
-    ws.getCell(row, 5).value = containerUnit(l.unit ?? '');
-    ws.getCell(row, 6).value = Number(l.unitPrice) || 0;
-    ws.getCell(row, 7).value = {
-      // The processing fee: the document's VAT on top (10% → ×1.1), as in the system.
-      formula: isVatChargedLine(l.description)
-        ? `ROUND(ROUND(D${row}*F${row},2)*${vatFactor(d.header.vatRate ?? undefined)},2)`
-        : `ROUND(D${row}*F${row},2)`,
-      result: Number(l.subtotal) || 0,
-    };
-    ws.getCell(row, 8).value = l.mark ?? '';
-    const align = ['center', 'left', 'left', 'center', 'center', 'right', 'right', 'center'];
-    for (let col = 1; col <= 8; col++)
-      Object.assign(ws.getCell(row, col), {
-        border: BOX,
-        font: font(),
-        alignment: { horizontal: align[col - 1], vertical: 'middle', indent: col === 2 ? 1 : 0 },
-      });
-    ws.getCell(row, 6).numFmt = MONEY;
-    ws.getCell(row, 7).numFmt = MONEY;
+  // One block per bill, as on the printed sheet: its heading (and number), its lines, and a
+  // subtotal row; TOTAL adds the subtotals.
+  const groups = summaryGroups(d);
+  /** The white space above each bill's block and the TOTAL. */
+  const gap = () => {
+    ws.getRow(r).height = 9;
     r += 1;
-  });
-  const last = r - 1;
+  };
+  const subtotalCells: string[] = [];
+  const align = ['center', 'left', 'left', 'center', 'center', 'right', 'right', 'center'];
+  for (const grp of groups) {
+    gap();
+    // The title in A–B and the number in C–H, so the three numbers start on one line.
+    ws.mergeCells(r, 1, r, 2);
+    ws.mergeCells(r, 3, r, 8);
+    Object.assign(ws.getCell(r, 1), {
+      value: grp.title,
+      font: font({ bold: true, color: { argb: NAVY } }),
+      alignment: { horizontal: 'left', vertical: 'middle', indent: 1 },
+    });
+    Object.assign(ws.getCell(r, 3), {
+      value: grp.number ? `|  ${grp.number}` : '',
+      font: font({ color: { argb: 'FF1E3A8A' } }),
+      alignment: { horizontal: 'left', vertical: 'middle' },
+    });
+    for (let col = 1; col <= 8; col++)
+      Object.assign(ws.getCell(r, col), {
+        fill: HEADING_FILL,
+        border: {
+          top: LINE,
+          bottom: LINE,
+          ...(col <= 2 && { left: LINE }),
+          ...(col >= 3 && { right: LINE }),
+        },
+      });
+    ws.getRow(r).height = 17;
+    r += 1;
+
+    const first = r;
+    for (const { line: l, no } of grp.lines) {
+      const row = r;
+      ws.mergeCells(row, 2, row, 3);
+      ws.getCell(row, 1).value = no;
+      ws.getCell(row, 2).value = l.description;
+      ws.getCell(row, 4).value = Number(l.qty) || 0;
+      ws.getCell(row, 5).value = containerUnit(l.unit ?? '');
+      ws.getCell(row, 6).value = Number(l.unitPrice) || 0;
+      ws.getCell(row, 7).value = {
+        // A tax invoice line: the document's VAT on top (10% → ×1.1), as in the system.
+        formula: isVatChargedLine(l.description, l.mark)
+          ? `ROUND(ROUND(D${row}*F${row},2)*${vatFactor(d.header.vatRate ?? undefined)},2)`
+          : `ROUND(D${row}*F${row},2)`,
+        result: Number(l.subtotal) || 0,
+      };
+      ws.getCell(row, 8).value = l.mark ?? '';
+      for (let col = 1; col <= 8; col++)
+        Object.assign(ws.getCell(row, col), {
+          border: BOX,
+          font: font(),
+          alignment: { horizontal: align[col - 1], vertical: 'middle', indent: col === 2 ? 1 : 0 },
+        });
+      ws.getCell(row, 6).numFmt = MONEY;
+      ws.getCell(row, 7).numFmt = MONEY;
+      r += 1;
+    }
+
+    ws.mergeCells(r, 1, r, 6);
+    ws.getCell(r, 1).value = `SUBTOTAL ${grp.title}:`;
+    ws.getCell(r, 7).value = { formula: `SUM(G${first}:G${r - 1})`, result: grp.subtotal };
+    for (let col = 1; col <= 8; col++)
+      Object.assign(ws.getCell(r, col), {
+        fill: SUBTOTAL_FILL,
+        border: {
+          top: LINE,
+          bottom: LINE,
+          ...(col <= 6 && { left: LINE }), // A–F merged: one shared style,
+          ...(col === 8 && { right: LINE }),
+        },
+        font: font({ bold: true }),
+      });
+    ws.getCell(r, 1).alignment = { horizontal: 'right', vertical: 'middle' };
+    ws.getCell(r, 7).alignment = { horizontal: 'right', vertical: 'middle' };
+    ws.getCell(r, 7).numFmt = MONEY;
+    subtotalCells.push(`G${r}`);
+    r += 1;
+  }
 
   // TOTAL row
+  gap();
   ws.mergeCells(r, 1, r, 6);
   ws.getCell(r, 1).value = 'TOTAL:';
-  ws.getCell(r, 7).value = lines.length
-    ? { formula: `SUM(G${first}:G${last})`, result: Number(d.totals.total) || 0 }
+  ws.getCell(r, 7).value = subtotalCells.length
+    ? { formula: subtotalCells.join('+'), result: Number(d.totals.total) || 0 }
     : 0;
   for (let col = 1; col <= 8; col++)
-    Object.assign(ws.getCell(r, col), { fill: GRAY, border: BOX, font: font({ bold: true }) });
+    Object.assign(ws.getCell(r, col), {
+      fill: NAVY_FILL,
+      font: font({ bold: true, color: WHITE }),
+    });
   ws.getCell(r, 1).alignment = { horizontal: 'right', vertical: 'middle' };
   ws.getCell(r, 7).alignment = { horizontal: 'right', vertical: 'middle' };
   ws.getCell(r, 7).numFmt = '#,##0.00';

@@ -11,8 +11,8 @@ export const STATUS_FILTER: Record<string, { label: string; status: string; revi
   VOID: { label: 'Cancelled', status: 'VOID' },
 };
 
-/** The Record Summary list's filters (URL params), as the PDF and Excel packs take them. */
-export const PACK_FILTERS = ['status', 'clientId', 'direction', 'month', 'year', 'q'] as const;
+/** The Record Summary list's filters (URL params; f = the header filters), as the PDF and Excel packs take them. */
+export const PACK_FILTERS = ['status', 'clientId', 'direction', 'month', 'year', 'q', 'f'] as const;
 export type PackFilters = Partial<Record<(typeof PACK_FILTERS)[number], string>>;
 
 export const packFilters = (params: URLSearchParams): PackFilters =>
@@ -34,6 +34,7 @@ export async function loadRecordSummaryPack(filters: PackFilters): Promise<Billi
     year: filters.year,
     status: st?.status,
     review: st?.review,
+    filters: filters.f,
   };
   const rows: BillingDocListItem[] = [];
   for (let page = 1; ; page++) {

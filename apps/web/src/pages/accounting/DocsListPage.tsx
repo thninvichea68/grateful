@@ -13,6 +13,8 @@ import { useLookups } from '../../features/hooks';
 import { Pager, TableState, ui } from '../../components/ui';
 import { HeaderFilter, type SortDir } from '../../components/HeaderFilter';
 import { SearchBox } from '../../components/SearchBox';
+import { MonthInput } from '../../components/MonthInput';
+import { monthFilter } from '../../lib/period';
 import { Pill } from '../../components/StatusPill';
 import { fmtDate, fmtMoney } from '../../lib/format';
 import { NotFoundPage } from '../NotFoundPage';
@@ -66,7 +68,8 @@ function DocsList({ type, base }: { type: BillingDocType; base: string }) {
     q: params.get('q') || undefined,
     status: params.get('status') || undefined,
     clientId: params.get('clientId') || undefined,
-    month: params.get('month') || undefined,
+    // The current month unless another (or All) is picked.
+    month: monthFilter(params),
     filters: params.get('f') || undefined,
   };
   const q = {
@@ -140,11 +143,10 @@ function DocsList({ type, base }: { type: BillingDocType; base: string }) {
               onChange={(e) => set('q', e.target.value.trim())}
               aria-label="Search"
             />
-            <input
-              type="month"
-              className={ui.input}
+            <MonthInput
               value={q.month ?? ''}
-              onChange={(e) => set('month', e.target.value)}
+              onChange={(m) => set('month', m || 'all')}
+              placeholder="All months"
               aria-label="Month"
             />
             <select
@@ -216,7 +218,7 @@ function DocsList({ type, base }: { type: BillingDocType; base: string }) {
                 loading={list.isLoading}
                 error={list.error}
                 empty={list.data?.data.length === 0}
-                emptyText={`No ${cfg.title.toLowerCase()}s yet.`}
+                emptyText={`No ${cfg.title.toLowerCase()}s match these filters. Pick another month for earlier ones.`}
               />
               {list.data?.data.map((d) => (
                 <tr

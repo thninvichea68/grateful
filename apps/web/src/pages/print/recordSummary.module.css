@@ -63,6 +63,7 @@
   margin-bottom: 10px;
   padding: 6px 10px;
   border: 1px solid #000;
+  border-radius: 6px;
   font-size: 8pt;
 }
 .row {
@@ -88,16 +89,22 @@
   color: #a11d1d;
 }
 
+/* The line table: a navy heading bar, then one card per bill with white space between them,
+   and the TOTAL bar. Backgrounds are kept when printed (browsers drop them unless told). */
 .table {
+  --navy: #0b1f45;
+  --line: #c5cfe0;
   width: 100%;
-  border-collapse: collapse;
-  border: 0.5pt solid #000;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: 8pt;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
 }
 .table th {
-  padding: 3px 4px;
-  border: 0.5pt solid #000;
-  background: #d4d4d4;
+  padding: 5px 4px;
+  background: var(--navy);
+  color: #fff;
   font-weight: 700;
   line-height: 1.25;
   text-align: center;
@@ -105,19 +112,80 @@
 }
 .table td {
   padding: 3px 6px;
-  border: 0.5pt solid #000;
+  border-right: 0.5pt solid var(--line);
+  border-bottom: 0.5pt solid var(--line);
   line-height: 1.25;
   vertical-align: middle;
 }
-.c {
+.table td:first-child {
+  border-left: 0.5pt solid var(--line);
+}
+.table th:first-child,
+.table .sum td:first-child {
+  border-radius: 5px 0 0 5px;
+}
+.table th:last-child,
+.table .sum td:last-child {
+  border-radius: 0 5px 5px 0;
+}
+.table .c {
   text-align: center;
 }
-.r {
+.table .r {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
-.sum td {
-  border-top: 1pt solid #000;
-  background: #d4d4d4;
+/* Covers the hairline a PDF viewer shows between two navy cells. */
+.table th:not(:last-child),
+.table .sum td:not(:last-child) {
+  box-shadow: 1px 0 0 var(--navy);
+}
+/* The white space above each card and the TOTAL bar. */
+.table .gap td {
+  height: 9px;
+  padding: 0;
+  border: 0;
+}
+.table .sum td {
+  padding: 5px 6px;
+  border: 0;
+  background: var(--navy);
+  color: #fff;
   font-weight: 700;
+}
+/* The three bills: a heading row (TAX INVOICE | GS26-463), the lines, a subtotal row. */
+.table .groupHead td {
+  padding: 5px 8px;
+  border-top: 0.5pt solid var(--line);
+  border-radius: 5px 5px 0 0;
+  background: #d9e6f8;
+  color: var(--navy);
+  font-size: 8.5pt;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+/* As wide as DISBURSEMENT, the longest, so the three numbers start on one line. */
+.groupTitle {
+  display: inline-block;
+  min-width: 8.6em;
+}
+.groupBar {
+  margin: 0 8px;
+  font-weight: 400;
+}
+.groupNo {
+  color: #1e3a8a;
+  font-weight: 400;
+}
+.table .groupSum td {
+  border-right: 0;
+  background: #e6ebf6;
+  font-weight: 700;
+}
+.table .groupSum td:first-child {
+  border-radius: 0 0 0 5px;
+}
+.table .groupSum td:last-child {
+  border-right: 0.5pt solid var(--line);
+  border-radius: 0 0 5px 0;
 }

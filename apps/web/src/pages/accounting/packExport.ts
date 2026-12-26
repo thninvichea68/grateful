@@ -14,7 +14,7 @@ import {
   statementReceipts,
   type ReceiptView,
 } from '../print/PrintBillingPage';
-import { periodCode, periodRange, type PackPart } from './billingUi';
+import { periodCode, periodRange, periodTitle, type PackPart } from './billingUi';
 import {
   a4Sheet,
   addDocSheet,
@@ -22,6 +22,7 @@ import {
   box,
   dateCell,
   docCells,
+  DOUBLE,
   EN,
   f,
   height,
@@ -62,7 +63,6 @@ export async function exportPackExcel(opts: {
   clientId: string;
   month: string;
   parts: readonly PackPart[];
-  preparedBy: string;
   /** One shipment's row: its tax invoice, disbursement and debit note only. */
   record?: { id: string; label: string };
 }) {
@@ -76,7 +76,7 @@ export async function exportPackExcel(opts: {
   ]);
   const wb = new ExcelJS.Workbook();
   const parts = opts.record ? (['docs'] as const) : opts.parts;
-  buildPackWorkbook(wb, pack, company, logo, opts.month, parts, opts.preparedBy, todayIso());
+  buildPackWorkbook(wb, pack, company, logo, opts.month, parts, todayIso());
   if (!wb.worksheets.length) throw new Error('Nothing to export for these choices yet.');
   const name = opts.record
     ? `${pack.client.code}_${opts.record.label}`.replace(/[^A-Za-z0-9._-]+/g, '_')
@@ -91,7 +91,6 @@ export function buildPackWorkbook(
   logo: string | null,
   month: string,
   parts: readonly PackPart[],
-  preparedBy: string,
   today: string,
 ) {
   const on = (k: PackPart) => parts.includes(k);
@@ -125,7 +124,7 @@ export function buildPackWorkbook(
     .filter((kind) => on('receipts') || parts.includes(`rc-${kind}` as PackPart))
     .flatMap((kind) => statementReceipts(pack, month, kind));
   if (receipts.length) receiptSheet(wb, receipts, c, logo);
-  if (on('checklist')) checklistSheet(wb, pack, month, c, preparedBy, today);
+  if (on('checklist')) checklistSheet(wb, pack, c, today);
 }
 
 /* ------------------------------ Account statements ------------------------------ */
@@ -465,106 +464,111 @@ function receiptBlock(
 
 /* ------------------------------ Handover checklist ------------------------------ */
 
-/** "IMP & EXP SHIPMENT-CHECKING LIST": the originals handed to the client, to sign for. */
-function checklistSheet(
-  wb: Workbook,
-  pack: BillingPack,
-  month: string,
-  c: CompanyInfo,
-  preparedBy: string,
-  today: string,
-) {
-  const ws = a4Sheet(wb, 'Checklist', { left: 14, right: 14, top: 14, bottom: 16 });
-  ws.columns = px(40, 260, 130, 110, 148);
-  const t = f(EN, 9.4);
-  const b = f(EN, 9.4, { bold: true });
-  const dmy = 'dd\\-mm\\-yyyy';
-  const client = (pack.client.legalName ?? pack.client.name).toUpperCase();
-  const rich = (label: string, value: string) =>
-    ({
-      richText: [
-        { text: label, font: b },
-        { text: value, font: t },
-      ],
-    }) as never;
-  height(ws, 1, 6);
-  put(ws, 2, [1, 3], rich('From: ', c.nameEn ?? ''), t);
-  put(ws, 2, [4, 5], null, t, 'right');
-  ws.getCell(2, 4).value = {
-    richText: [
-      { text: 'Date: ', font: b },
-      { text: `${today.slice(8, 10)}-${today.slice(5, 7)}-${today.slice(0, 4)}`, font: t },
-    ],
-  };
-  put(ws, 3, [1, 3], rich('To: ', client), t);
-  put(
-    ws,
-    4,
-    [1, 5],
-    `Subject: IMP & EXP SHIPMENT-CHECKING LIST · ${periodCode(month)}`,
-    b,
-    'left',
-    {
-      valign: 'bottom',
-    },
-  );
-  [14, 14, 14, 20].forEach((pt, i) => height(ws, i + 2, pt));
-  height(ws, 5, 14);
+/** Heights in points, as in the client's workbook: a document row; the gap and signing block. */
+const CL_ROW = 21;
+const CL_SIGNS = [30, 18.95, 18.95, 18.95, 15, 15, 15, 15, 15, 15, 18.95];
 
-  const grey = { style: 'thin', color: { argb: 'FF6B7280' } } as const;
-  const yellow = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFDE68A' } } as const;
+/** "IMPORT & EXPORT SHIPMENT CHECKLIST": the originals handed to the client, to sign for. */
+function checklistSheet(wb: Workbook, pack: BillingPack, c: CompanyInfo, today: string) {
+  const margin = { left: 14, right: 14, top: 14, bottom: 16 };
+  const ws = a4Sheet(wb, 'Checklist', margin);
+  const widths = [71, 260, 130, 110, 148];
+  ws.columns = px(...widths);
+  const t = f(EN, 10);
+  const b = f(EN, 10, { bold: true });
   const cell = f(EN, 8.6);
-  let r = 6;
-  ['No', 'DOC NO', 'DECLARE NO', 'DATE', 'REMARK'].forEach((h, i) =>
-    Object.assign(put(ws, r, [i + 1, i + 1], h, f(EN, 8.6, { bold: true }), 'center'), {
-      fill: yellow,
-      border: box(grey),
-    }),
+  const bold = f(EN, 8.6, { bold: true });
+  const fill = (argb: string) =>
+    ({ type: 'pattern', pattern: 'solid', fgColor: { argb } }) as const;
+  const blue = fill('FF92CDDC');
+  const pink = fill('FFE6B8B7');
+  const grey = { style: 'thin', color: { argb: 'FF6B7280' } } as const;
+  const ALL: [number, number] = [1, 5];
+  const client = (pack.client.legalName ?? pack.client.name).toUpperCase();
+  const company = c.nameEn ?? '';
+
+  // From and to, a double rule between them.
+  put(ws, 2, [1, 1], 'FROM:', t, 'left', { valign: 'top' });
+  put(ws, 2, [2, 2], company, b, 'left', { valign: 'top' });
+  rule(ws, 2, ALL, 'bottom', DOUBLE);
+  put(ws, 3, [1, 1], 'TO:', t, 'left', { valign: 'bottom' });
+  put(ws, 3, [2, 2], client, b, 'left', { valign: 'bottom' });
+  // The subject and the month it is handed over in, on a blue band.
+  put(ws, 5, [1, 1], 'SUBJECT:', t);
+  put(ws, 5, [2, 4], 'IMPORT & EXPORT SHIPMENT CHECKLIST', b);
+  put(ws, 5, [5, 5], periodTitle(today), b, 'center');
+  for (let col = 1; col <= 5; col++) ws.getCell(5, col).fill = blue;
+  [6, 21.75, 21.75, 15, 18, 15, 15].forEach((pt, i) => height(ws, i + 1, pt));
+
+  let r = 7;
+  ['NO.', 'DOCUMENT NO.', 'DECLARE / BL NO.', 'DATE', 'REMARK'].forEach((h, i) =>
+    Object.assign(put(ws, r, [i + 1, i + 1], h, bold, 'center'), { fill: pink, border: box(grey) }),
   );
-  height(ws, r, 20);
   ws.pageSetup.printTitlesRow = `${r}:${r}`; // the headings again on each page
   r += 1;
-  const rows = checklistRows(pack, month);
+  const first = r;
+  const rows = checklistRows(pack);
   rows.forEach((x, i) => {
-    const values = [i + 1, x.doc, x.declare, x.date ? dateCell(x.date) : '', 'ORIGINAL'];
+    const values = [i + 1, x.doc, x.declare, dateCell(x.date), 'ORIGINAL'];
     values.forEach((v, j) =>
       Object.assign(
-        put(ws, r, [j + 1, j + 1], v, cell, j === 1 ? 'left' : 'center', {
+        put(ws, r, [j + 1, j + 1], v, cell, 'center', {
           wrap: j === 1,
-          numFmt: j === 3 ? dmy : undefined,
+          shrink: j === 2,
+          numFmt: j === 3 ? 'dd\\-mmm\\-yy' : undefined,
         }),
         { border: box(grey) },
       ),
     );
-    height(ws, r, 8 + 13 * Math.max(1, Math.ceil(x.doc.length / 34)));
+    height(ws, r, CL_ROW);
     r += 1;
   });
-  height(ws, r, 8);
-  put(ws, r + 1, [1, 3], `TOTAL: ${rows.length}`, f(EN, 8.6, { bold: true }));
-  height(ws, r + 2, 30);
-  r += 3;
+  const total: Value = rows.length
+    ? { formula: `COUNTA(B${first}:B${r - 1})`, result: rows.length }
+    : 0;
+  ['TOTAL:', total, null, null, null].forEach((v, i) =>
+    Object.assign(
+      put(ws, r, [i + 1, i + 1], v, bold, 'center', {
+        numFmt: i === 1 ? '[=1]0\\ "SET";0\\ "SETS"' : undefined,
+      }),
+      { fill: pink, border: box() },
+    ),
+  );
+  height(ws, r, 15);
 
-  // Prepared by on the left, received by on the right.
-  const sign = f(EN, 8.6);
-  const signB = f(EN, 8.6, { bold: true });
-  const blank = '_______________________________';
-  const L: [number, number] = [1, 2];
-  const R: [number, number] = [3, 5];
-  const lines: [string, string, boolean][] = [
-    ['PREPARED BY:', `RECEIVED BY: ${client}`, true],
-    [`NAME: ${preparedBy}`, `NAME: ${blank}`, false],
-    [
-      `DATE: ${today.slice(8, 10)}-${today.slice(5, 7)}-${today.slice(0, 4)}`,
-      `DATE: ${blank}`,
-      false,
-    ],
-    [`SIGNATURE: ${blank}`, `SIGNATURE: ${blank}`, false],
-  ];
-  for (const [l, rt, bold] of lines) {
-    put(ws, r, L, l, bold ? signB : sign);
-    put(ws, r, R, rt, bold ? signB : sign);
-    height(ws, r, 19);
-    r += 1;
+  // The signing block stays whole: onto the next page when this one has no room for it.
+  const mm = (v: number) => v * PT_PER_MM;
+  const scale = Math.min(
+    1,
+    mm(210 - margin.left - margin.right) / (widths.reduce((x, w) => x + w, 0) * 0.75),
+  );
+  const page = mm(297 - margin.top - margin.bottom) / scale;
+  let used = 0;
+  for (let row = 1; row <= r; row++) {
+    const pt = ws.getRow(row).height ?? 15;
+    // A new page starts with the headings again.
+    used = used + pt > page ? 15 + pt : used + pt;
   }
-  ws.pageSetup.printArea = `A1:E${r - 1}`;
+  // A long client name wraps in its two columns (about 38 bold capitals to a line).
+  const received = `RECEIVED BY: ${client}`;
+  const signs = [...CL_SIGNS];
+  signs[1] = Math.max(signs[1]!, 12 * Math.ceil(received.length / 38));
+  if (used + signs.reduce((x, pt) => x + pt, 0) > page) ws.getRow(r).addPageBreak();
+  r += 1;
+  signs.forEach((pt, i) => height(ws, r + i, pt));
+  const L: [number, number] = [1, 2];
+  const R: [number, number] = [4, 5];
+  const top = { wrap: true, valign: signs[1]! > CL_SIGNS[1]! ? ('top' as const) : undefined };
+  put(ws, r + 1, [1, 3], `PREPARED BY: ${company}`, bold, 'left', top); // room for the full name
+  put(ws, r + 1, R, received, bold, 'left', top);
+  for (const [i, label] of ['NAME: ', 'DATE: '].entries()) {
+    put(ws, r + 2 + i, L, label, cell);
+    put(ws, r + 2 + i, R, label, cell);
+  }
+  r += signs.length - 1;
+  put(ws, r, L, "PREPARER'S SIGNATURE", cell);
+  put(ws, r, R, "RECEIVER'S SIGNATURE", cell);
+  rule(ws, r, L, 'top', THIN);
+  rule(ws, r, R, 'top', THIN);
+  ws.pageSetup.printArea = `A1:E${r}`;
 }

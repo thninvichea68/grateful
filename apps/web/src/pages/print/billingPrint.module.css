@@ -280,56 +280,105 @@
 }
 
 /* ---------- Handover checklist ---------- */
-.clMeta {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 4px 20px;
-  margin: 6px 0 18px;
-  font-size: 12.5px;
+/* As the client's checklist workbook: blue subject band, pink heading and total rows. */
+/* On a second page the sheet's padding again, so nothing sits on the paper's edge. */
+.checklistSheet {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
-.clMeta b {
+.checklist {
+  font-size: 8.2pt; /* the workbook's 8.6 pt at its page scale */
+  color: #000;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+.checklist b {
   font-weight: 700;
+}
+.clFrom,
+.clTo,
+.clSubject {
+  display: grid;
+  grid-template-columns: 9.9% 1fr;
+  align-items: center;
+  padding: 0 3px;
+  font-size: 9.6pt;
+}
+.clFrom {
+  padding-bottom: 8px;
+  border-bottom: 3px double #000;
+}
+.clTo {
+  padding-top: 8px;
 }
 .clSubject {
-  grid-column: 1 / -1;
-  margin-top: 6px;
-  font-weight: 700;
+  grid-template-columns: 9.9% 1fr 20.6%;
+  min-height: 24px;
+  margin: 18px 0 20px;
+  background: #92cddc;
+}
+.clMonth {
+  text-align: center;
+  white-space: nowrap;
 }
 .clTable {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
-  font-size: 11.5px;
 }
 .clTable th,
 .clTable td {
+  height: 27px;
   border: 1px solid #6b7280;
-  padding: 6px 8px;
+  padding: 2px 4px;
+  text-align: center;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
 }
 .clTable th {
-  background: #fde68a;
-  font-weight: 700;
-  text-align: center;
-}
-.clTotal {
-  margin-top: 10px;
+  height: 20px;
+  background: #e6b8b7;
   font-weight: 700;
 }
+.clTable tr {
+  break-inside: avoid;
+}
+.clTable .clTotal td {
+  height: 20px;
+  border-color: #000;
+  background: #e6b8b7;
+  font-weight: 700;
+}
+/* Under the table's columns: preparer over the first two, receiver over the last two. */
 .clSigns {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 30px;
+  grid-template-columns: 46.1% 35.9%;
+  justify-content: space-between;
   margin-top: 40px;
-  font-size: 11.5px;
-  line-height: 2.2;
+  line-height: 25px;
+  break-inside: avoid;
 }
+.clSigns > div {
+  display: flex;
+  flex-direction: column;
+}
+.clSigns > div > * {
+  padding: 0 3px;
+}
+/* A long client name takes more lines. */
 .clSigns b {
-  display: block;
-  font-weight: 700;
+  padding-block: 5px;
+  line-height: 15px;
 }
-.blank {
-  display: inline-block;
-  min-width: 55mm;
-  border-bottom: 1px solid #111827;
+.clSigns > :first-child b {
+  white-space: nowrap; /* the company's name runs on over the empty column */
+}
+.clSignature {
+  margin-top: auto;
+  border-top: 1px solid #000;
+}
+.clSigns > div > :nth-child(3) {
+  margin-bottom: 118px;
 }
 
 @media print {

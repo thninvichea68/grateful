@@ -8,13 +8,16 @@ import {
   DEFAULT_CHARGE_UNITS,
   RECORD_SUMMARY_ITEMS,
   recordSummaryItems,
+  vatLabel,
   vatMark,
   chargeLineAmount,
   chargeLineUnit,
   computeChargeLinesTotal,
   containerUnit,
   followShipmentUnit,
+  recordSummaryLedgerGroup,
   shipmentChargeUnit,
+  type RecordSummaryLedgerGroup,
   type BillingDoc,
   type CreditNoteReviewStatus,
 } from '@gs/shared';
@@ -66,6 +69,17 @@ const blankLine = (unit: string) => ({
 });
 /** The Unit dropdown's "+ Add New" choice. */
 const NEW_ITEM = '__new__';
+/**
+ * The breakdown in three groups, by the bill each line goes on (the Mark rule, see
+ * recordSummaryLedgerGroup): the processing fee on the tax invoice, "Receipt" lines on the
+ * disbursement, the rest on the debit note; a line marked "VAT 10%" joins the tax invoice.
+ * A line moves group when its Mark changes.
+ */
+const LINE_GROUPS: { g: RecordSummaryLedgerGroup; title: string; hint: string }[] = [
+  { g: 'INV', title: 'Tax Invoice', hint: 'Processing fee and lines marked VAT, VAT on top' },
+  { g: 'DIS', title: 'Disbursement', hint: 'Mark “Receipt”: paid for the client, billed at cost' },
+  { g: 'DN', title: 'Debit Note', hint: 'Trucking, handling and the other charges' },
+];
 /** A blank summary starts with the standard import / export breakdown; prices to fill. */
 const itemsFor = (direction: unknown, shipUnit: string, vatPercent?: number) =>
   recordSummaryItems(direction === 'EXPORT' ? 'EXPORT' : 'IMPORT', vatPercent).map(
@@ -293,6 +307,119 @@ function RecordSummaryEditor({
     );
   };
 
+  // The breakdown's groups (Tax Invoice / Disbursement / Debit Note), from each line's Mark.
+  const groupOf = (i: number) =>
+    recordSummaryLedgerGroup(
+      String(values.lines?.[i]?.description ?? ''),
+      values.lines?.[i]?.mark as string | null | undefined,
+    );
+  /**
+   * "+ Add" in a group: a line that lands there by the Mark rule, kept with its group so the
+   * sheet lists them in the same order (the processing fee first, then receipts, then the rest).
+   */
+  const addLine = (g: RecordSummaryLedgerGroup) => {
+    const all = getValues('lines');
+    const lastOf = (want: RecordSummaryLedgerGroup[]) =>
+      all.reduce(
+        (at, l, i) => (want.includes(recordSummaryLedgerGroup(l.description, l.mark)) ? i : at),
+        -1,
+      );
+    // Tax invoice: the processing fee when there is none yet, else another service with VAT.
+    if (g === 'INV')
+      lines.insert(lastOf(['INV']) + 1, {
+        ...blankLine(shipUnit),
+        description:
+          lastOf(['INV']) < 0
+            ? `${values.direction === 'EXPORT' ? 'EXPORT' : 'IMPORT'} PROCESSING FEE`
+            : '',
+        mark: vatLabel(vatPercent),
+      });
+    else if (g === 'DIS')
+      lines.insert(lastOf(['INV', 'DIS']) + 1, { ...blankLine(shipUnit), mark: 'Receipt' });
+    else lines.append(blankLine(shipUnit));
+  };
+  /** One breakdown line; `i` is its place on the sheet (the No. shown). */
+  const renderLine = (key: string, i: number) => (
+    <div className={r.rowItem} key={key} onKeyDown={moveInLines}>
+      <span className={r.no}>{i + 1}</span>
+      <input
+        className={`form-field-box ${r.desc}`}
+        list="rs-charges"
+        {...register(`lines.${i}.description`, {
+          onChange: (e: { target: { value: string } }) => {
+            const unit = followShipmentUnit(
+              { description: e.target.value, unit: getValues(`lines.${i}.unit`) },
+              shipUnit,
+            );
+            if (unit !== getValues(`lines.${i}.unit`))
+              setValue(`lines.${i}.unit`, unit, { shouldDirty: true });
+          },
+        })}
+        aria-label={`Line ${i + 1} description`}
+        aria-invalid={!!lineErr(i, 'description')}
+        title={lineErr(i, 'description') ?? values.lines?.[i]?.description}
+      />
+      <NumberInput
+        className={`form-field-box ${r.qty}`}
+        decimals={3}
+        {...register(`lines.${i}.qty`)}
+        aria-label={`Line ${i + 1} quantity`}
+      />
+      {(() => {
+        const current = String(values.lines?.[i]?.unit ?? '');
+        const reg = register(`lines.${i}.unit`);
+        return (
+          <select
+            className={`form-select-box ${r.unit}`}
+            {...reg}
+            onChange={async (e) => {
+              if (!(await chooseNewUnit(i, e.target, current))) await reg.onChange(e);
+            }}
+            aria-label={`Line ${i + 1} unit`}
+            title={current}
+          >
+            {current && !units.includes(current) && <option value={current}>{current}</option>}
+            {units.map((u) => (
+              <option key={u} value={u}>
+                {u}
+              </option>
+            ))}
+            <option value={NEW_ITEM}>+ Add New</option>
+          </select>
+        );
+      })()}
+      <NumberInput
+        className={`form-field-box ${r.price}`}
+        decimals={4}
+        placeholder="0.00"
+        {...register(`lines.${i}.unitPrice`)}
+        aria-label={`Line ${i + 1} price`}
+        aria-invalid={!!lineErr(i, 'unitPrice')}
+        title={lineErr(i, 'unitPrice')}
+      />
+      <input
+        className={`form-field-box ${r.mark}`}
+        {...register(`lines.${i}.mark`)}
+        placeholder="Mark"
+        aria-label={`Line ${i + 1} mark`}
+      />
+      {editable && (
+        // The last line can't go (a summary needs one), so the button clears it.
+        <button
+          type="button"
+          className={r.del}
+          onClick={() =>
+            lines.fields.length > 1 ? lines.remove(i) : lines.update(i, blankLine(shipUnit))
+          }
+          aria-label={`Remove line ${i + 1}`}
+          title={lines.fields.length > 1 ? 'Remove row' : 'Clear this row'}
+        >
+          ✕
+        </button>
+      )}
+    </div>
+  );
+
   // Started from (or linked to) a shipment: its CBM comes from the shipping plan.
   const fromPlan = !!(doc?.accountingRecordId || prefill?.declareNo);
 
@@ -315,6 +442,11 @@ function RecordSummaryEditor({
           .map(([k, v]) => [k, v === undefined || v === null ? null : String(v)]),
       ),
       vatRate: String(vatPercent),
+      // The shipping plan's declare date (not a form field): printed as DECLARE DATE.
+      declareDate:
+        (doc?.header.declareDate as string | null | undefined) ??
+        (prefill?.declareDate as string | null | undefined) ??
+        null,
     },
     lines: (values.lines ?? []).map((l, i) => ({
       id: String(i),
@@ -606,6 +738,7 @@ function RecordSummaryEditor({
             />
             <h2>
               Record Summary Operations{' '}
+              {doc?.number && <span className={s.number}>No. {doc.number}</span>}{' '}
               {doc && (
                 <Pill tone={DOC_STATUS_PILL[doc.status].tone}>
                   {DOC_STATUS_PILL[doc.status].label}
@@ -1059,104 +1192,41 @@ function RecordSummaryEditor({
 
             <Panel title="2. Breakdown line items">
               <FieldError message={(errors.lines as { message?: string } | undefined)?.message} />
-              {lines.fields.map((f, i) => (
-                <div className={r.rowItem} key={f.id} onKeyDown={moveInLines}>
-                  <span className={r.no}>{i + 1}</span>
-                  <input
-                    className={`form-field-box ${r.desc}`}
-                    list="rs-charges"
-                    {...register(`lines.${i}.description`, {
-                      onChange: (e: { target: { value: string } }) => {
-                        const unit = followShipmentUnit(
-                          { description: e.target.value, unit: getValues(`lines.${i}.unit`) },
-                          shipUnit,
-                        );
-                        if (unit !== getValues(`lines.${i}.unit`))
-                          setValue(`lines.${i}.unit`, unit, { shouldDirty: true });
-                      },
-                    })}
-                    aria-label={`Line ${i + 1} description`}
-                    aria-invalid={!!lineErr(i, 'description')}
-                    title={lineErr(i, 'description') ?? values.lines?.[i]?.description}
-                  />
-                  <NumberInput
-                    className={`form-field-box ${r.qty}`}
-                    decimals={3}
-                    {...register(`lines.${i}.qty`)}
-                    aria-label={`Line ${i + 1} quantity`}
-                  />
-                  {(() => {
-                    const current = String(values.lines?.[i]?.unit ?? '');
-                    const reg = register(`lines.${i}.unit`);
-                    return (
-                      <select
-                        className={`form-select-box ${r.unit}`}
-                        {...reg}
-                        onChange={async (e) => {
-                          if (!(await chooseNewUnit(i, e.target, current))) await reg.onChange(e);
-                        }}
-                        aria-label={`Line ${i + 1} unit`}
-                        title={current}
-                      >
-                        {current && !units.includes(current) && (
-                          <option value={current}>{current}</option>
-                        )}
-                        {units.map((u) => (
-                          <option key={u} value={u}>
-                            {u}
-                          </option>
-                        ))}
-                        <option value={NEW_ITEM}>+ Add New</option>
-                      </select>
-                    );
-                  })()}
-                  <NumberInput
-                    className={`form-field-box ${r.price}`}
-                    decimals={4}
-                    placeholder="0.00"
-                    {...register(`lines.${i}.unitPrice`)}
-                    aria-label={`Line ${i + 1} price`}
-                    aria-invalid={!!lineErr(i, 'unitPrice')}
-                    title={lineErr(i, 'unitPrice')}
-                  />
-                  <input
-                    className={`form-field-box ${r.mark}`}
-                    {...register(`lines.${i}.mark`)}
-                    placeholder="Mark"
-                    aria-label={`Line ${i + 1} mark`}
-                  />
-                  {editable && (
-                    // The last line can't go (a summary needs one), so the button clears it.
-                    <button
-                      type="button"
-                      className={r.del}
-                      onClick={() =>
-                        lines.fields.length > 1
-                          ? lines.remove(i)
-                          : lines.update(i, blankLine(shipUnit))
-                      }
-                      aria-label={`Remove line ${i + 1}`}
-                      title={lines.fields.length > 1 ? 'Remove row' : 'Clear this row'}
-                    >
-                      ✕
-                    </button>
-                  )}
-                </div>
-              ))}
+              {LINE_GROUPS.map(({ g, title, hint }) => {
+                const idx = lines.fields.map((_, i) => i).filter((i) => groupOf(i) === g);
+                const subtotal = computeChargeLinesTotal(
+                  idx.map((i) => values.lines?.[i] ?? { qty: 0, unitPrice: 0 }),
+                  vatPercent,
+                );
+                return (
+                  <section className={r.group} data-group={g} key={g}>
+                    <header className={r.groupHead}>
+                      <span className={r.groupTag}>{g}</span>
+                      <b>{title}</b>
+                      <span className={r.groupHint}>{hint}</span>
+                      <span className={r.groupTotal}>
+                        {idx.length} {idx.length === 1 ? 'line' : 'lines'} ·{' '}
+                        <b>{fmtMoney(subtotal)}</b>
+                      </span>
+                    </header>
+                    {idx.length === 0 && <p className={r.groupEmpty}>No lines.</p>}
+                    {idx.map((i) => renderLine(lines.fields[i]!.id, i))}
+                    {editable && (
+                      <button type="button" className={r.addItem} onClick={() => addLine(g)}>
+                        + Add{' '}
+                        {g === 'INV' && idx.length === 0
+                          ? 'processing fee'
+                          : `${title.toLowerCase()} line`}
+                      </button>
+                    )}
+                  </section>
+                );
+              })}
               <datalist id="rs-charges">
                 {charges.map((c) => (
                   <option key={c} value={c} />
                 ))}
               </datalist>
-              {editable && (
-                <button
-                  type="button"
-                  className={r.addItem}
-                  onClick={() => lines.append(blankLine(shipUnit))}
-                >
-                  + Add Custom Row
-                </button>
-              )}
               <div className={s.totalRow}>
                 <span>Total</span>
                 <b>{fmtMoney(total)}</b>

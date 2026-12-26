@@ -291,10 +291,39 @@ export function ReceiptModal({
   );
 }
 
+/** What the declaration field holds for a shipment: its declare no., or its reference. */
+const agencyLabel = (c: AgencyCandidate) => c.declareNo ?? c.shipmentReference;
+const agencyDetail = (c: AgencyCandidate) =>
+  [
+    c.declareNo
+      ? `declared ${fmtDate(c.declareDate)}`
+      : c.declareDate
+        ? `Pending, est. ${fmtDate(c.declareDate)}`
+        : 'Not declared yet',
+    c.declareNo ? c.shipmentReference : null,
+    c.hbl,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+const squash = (v: string) => v.replace(/\s+/g, '').toUpperCase();
+/** The texts that name a shipment: "E 359986", "359986", its reference or its HBL. */
+const agencyNames = (c: AgencyCandidate) =>
+  [c.declareNo, c.declareNo?.replace(/^\s*[A-Za-z]+\s*/, ''), c.shipmentReference, c.hbl]
+    .filter((v): v is string => !!v)
+    .map(squash);
+/** The one shipment the typed text names in full; none when it fits several. */
+function findAgency(list: AgencyCandidate[], text: string): AgencyCandidate | undefined {
+  const t = squash(text);
+  if (!t) return undefined;
+  const full = list.filter((c) => squash(agencyLabel(c)) === t);
+  const hits = full.length ? full : list.filter((c) => agencyNames(c).includes(t));
+  return hits.length === 1 ? hits[0] : undefined;
+}
+
 /**
- * "+ Invoice/THC DIS": the agency invoice / THC of a shipment declared in a later month, billed
- * in this month on a DIS of its own. The tax invoice, the other disbursements and the debit
- * note follow in the declare month. Opens the DIS editor for it.
+ * "+ Invoice/THC DIS": a shipment's agency invoice / THC billed in this month on a DIS of its
+ * own: before its declaration (the services follow in the declare month), or late, after its
+ * services were billed (their documents stay as they are). Opens the DIS editor for it.
  */
 export function AgencyDisModal({
   clientId,
@@ -314,17 +343,21 @@ export function AgencyDisModal({
   const toast = useToast();
   const list = useAgencyCandidates(clientId, month, true);
   const open = useOpenAgencyLine(clientId);
-  // A declaration (numbered or pending), or a shipment not declared yet.
-  const keyOf = (c: AgencyCandidate) => c.declarationId ?? `shipment:${c.shipmentId}`;
-  const [key, setKey] = useState('');
+  const [text, setText] = useState('');
   const [date, setDate] = useState(monthDocDate(month));
   const [declareDate, setDeclareDate] = useState('');
-  const picked = list.data?.find((c) => keyOf(c) === key);
+  const candidates = list.data ?? [];
+  const picked = findAgency(candidates, text);
+  const typed = squash(text);
+  const partial = candidates.some((c) => agencyNames(c).some((n) => n.includes(typed)));
   // No declare no. yet: billed on an estimated declare date, numbered on the shipment later.
   const pending = !!picked && !picked.declareNo;
-  const pick = (k: string) => {
-    setKey(k);
-    const c = list.data?.find((x) => keyOf(x) === k);
+  // Declared in this month or before it: the THC invoice came late.
+  const late = !!picked?.declareNo && (picked.declareDate ?? '').slice(0, 7) <= month;
+  const pick = (v: string) => {
+    setText(v);
+    const c = findAgency(candidates, v);
+    if (c === picked) return;
     // The shipping plan's Invoice / THC Date, when it falls in this month.
     if (c?.thcDate?.startsWith(month)) setDate(c.thcDate);
     setDeclareDate(c && !c.declareNo ? (c.declareDate ?? '') : '');
@@ -349,7 +382,7 @@ export function AgencyDisModal({
   return (
     <Modal
       title="Invoice/THC DIS"
-      sub={`${clientCode} · ${monthName(month)}: bill a shipment's agency invoice / THC in this month, before its declaration. Its tax invoice, other disbursements and debit note follow in the declare month.`}
+      sub={`${clientCode} · ${monthName(month)}: bill a shipment's agency invoice / THC in this month on a DIS of its own, before its declaration or late. Its tax invoice, other disbursements and debit note stay in the declare month.`}
       onClose={onClose}
       width={620}
     >
@@ -360,30 +393,43 @@ export function AgencyDisModal({
       >
         <div className="form-field-group">
           <label htmlFor="ag-decl">Declaration</label>
-          <select
+          <input
             id="ag-decl"
             className="form-field-box"
-            value={key}
-            onChange={(e) => pick(e.target.value)}
-          >
-            <option value="">
-              {list.isLoading
+            list="ag-decls"
+            autoComplete="off"
+            placeholder={
+              list.isLoading
                 ? 'Loading…'
-                : list.data?.length
-                  ? 'Choose a shipment declared after this month, or not yet'
-                  : 'No shipment declared after this month, or not yet'}
-            </option>
-            {list.data?.map((c) => (
-              <option key={keyOf(c)} value={keyOf(c)}>
-                {c.declareNo
-                  ? `${c.declareNo} · declared ${fmtDate(c.declareDate)}`
-                  : c.declareDate
-                    ? `Pending · est. ${fmtDate(c.declareDate)}`
-                    : 'Not declared yet'}{' '}
-                · {c.hbl ?? c.shipmentReference}
+                : candidates.length
+                  ? 'Type or select a declare no.'
+                  : 'No shipment with THC left to bill'
+            }
+            disabled={!candidates.length}
+            value={text}
+            onChange={(e) => pick(e.target.value)}
+            aria-invalid={!!typed && !partial}
+          />
+          <datalist id="ag-decls">
+            {candidates.map((c) => (
+              <option key={c.declarationId ?? c.shipmentId} value={agencyLabel(c)}>
+                {agencyDetail(c)}
               </option>
             ))}
-          </select>
+          </datalist>
+          {picked ? (
+            <p className={ui.dialogSub}>{agencyDetail(picked)}</p>
+          ) : typed && !partial ? (
+            <FieldError
+              message={
+                "No shipment with THC left to bill matches. Check the number, and that its THC / HBL fee isn't on a DIS or record summary already."
+              }
+            />
+          ) : (
+            typed && (
+              <p className={ui.dialogSub}>Type the full declare no., or select it from the list.</p>
+            )
+          )}
         </div>
         <div className="form-field-group">
           <label htmlFor="ag-date">DIS date</label>
@@ -421,8 +467,10 @@ export function AgencyDisModal({
         )}
       </div>
       <p className={ui.dialogSub} style={{ marginTop: 14 }}>
-        The DIS takes its number in {monthName(month)}&apos;s order. When the record summary is
-        checked later, the THC stays off the services&apos; DIS.
+        The DIS takes its number in {monthName(month)}&apos;s order.{' '}
+        {late
+          ? 'It has the same shipment details; the tax invoice, DIS and debit note already made for the shipment stay as they are.'
+          : "When the record summary is checked later, the THC stays off the services' DIS."}
         {pending &&
           ' No declare no. yet: the declaration is kept pending on the shipment with this estimated date; enter its number there when customs gives it.'}
       </p>

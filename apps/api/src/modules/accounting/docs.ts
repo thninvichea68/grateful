@@ -29,6 +29,7 @@ import {
   type RecordSummaryReviewRow,
   type Paginated,
   type ReleasedInvoiceSet,
+  type HeaderFilters,
 } from '@gs/shared';
 import type { Request } from 'express';
 import type { z } from 'zod';
@@ -50,7 +51,13 @@ import {
 } from '../../db/schema';
 import { audit } from '../../lib/audit';
 import { planCbm, planUnit } from '../../lib/shipmentCbm';
-import { businessRule, conflict, notFound } from '../../lib/errors';
+import { badRequest, businessRule, conflict, notFound } from '../../lib/errors';
+import {
+  columnOrder,
+  headerFilterConds,
+  headerFilterValuesQuery,
+  type FilterColumns,
+} from '../../lib/headerFilter';
 import { likePattern, paginate, queryRows, toPaginated, whereAll } from '../../lib/listing';
 import { clientCondition } from '../../lib/clientScope';
 import { nextNumber } from '../../lib/numbering';
@@ -172,14 +179,16 @@ const CONFIG: Record<BillingDocType, Config> = {
     lines: recordSummaryLines,
     fk: 'recordSummaryId',
     sqlTable: 'record_summaries',
-    numberCol: null,
-    numberSql: null,
+    numberCol: 'rsNo',
+    numberSql: 'rs_no',
     dateCol: 'summaryDate',
     dateSql: 'summary_date',
     billToSql: 'declare_no',
     kind: 'plain',
     vatOnFee: true,
-    allocate: null,
+    // A reference number, as a credit note's: RS26-001, restarting each year.
+    allocate: async (tx, date) =>
+      `RS${date.slice(2, 4)}-${String(await nextNumber(tx, `RECORD_SUMMARY:${date.slice(0, 4)}`)).padStart(3, '0')}`,
     ledger: null,
   },
 };
@@ -1966,6 +1975,21 @@ export async function deleteDoc(type: BillingDocType, id: string, req: Request):
   });
 }
 
+/** The declaration of the client's shipment with this bill of lading (the first, if several). */
+async function declaredByBl(clientId: string, bl: string | null): Promise<BillingDoc['declared']> {
+  const no = bl?.trim().toUpperCase();
+  if (!no || no === 'NON') return null;
+  const [d] = await queryRows<{ no: string; date: string }>(
+    db,
+    sql`SELECT d.declare_no AS no, to_char(d.declare_date, 'YYYY-MM-DD') AS date
+        FROM shipments s JOIN customs_declarations d ON d.shipment_id = s.id
+        WHERE s.client_id = ${clientId} AND s.deleted_at IS NULL AND d.deleted_at IS NULL
+          AND d.declare_no IS NOT NULL AND upper(btrim(s.hbl_no)) = ${no}
+        ORDER BY d.declare_date, d.declare_no LIMIT 1`,
+  );
+  return d ?? null;
+}
+
 export async function getDoc(type: BillingDocType, id: string): Promise<BillingDoc> {
   const cfg = CONFIG[type];
   const [doc] = (await db
@@ -1985,13 +2009,15 @@ export async function getDoc(type: BillingDocType, id: string): Promise<BillingD
   const [rec] = doc.accountingRecordId
     ? await queryRows<{
         declareNo: string;
+        declareDate: string | null;
         transportMode: string | null;
         loadType: string | null;
         flightNo: string | null;
         kind: 'SERVICE' | 'AGENCY';
       }>(
         db,
-        sql`SELECT d.declare_no AS "declareNo", s.transport_mode AS "transportMode", s.load_type AS "loadType",
+        sql`SELECT d.declare_no AS "declareNo", to_char(d.declare_date, 'YYYY-MM-DD') AS "declareDate",
+                   s.transport_mode AS "transportMode", s.load_type AS "loadType",
                    s.flight_no AS "flightNo", a.kind
             FROM accounting_records a JOIN customs_declarations d ON d.id = a.declaration_id
             LEFT JOIN shipments s ON s.id = d.shipment_id WHERE a.id = ${doc.accountingRecordId as string}`,
@@ -2028,7 +2054,27 @@ export async function getDoc(type: BillingDocType, id: string): Promise<BillingD
     Object.assign(header, await ledgerNumbers(db, doc.accountingRecordId as string));
   // The Invoice/THC summary: a DIS only, no tax invoice or debit note.
   if (type === 'record-summaries' && rec?.kind === 'AGENCY') header.agencyThc = 'true';
+  // DECLARE DATE prints the shipping plan's declare date, live (the summary's own date is
+  // its issue date): the ledger row's declaration, else the linked shipment's first one.
+  if (type === 'record-summaries') {
+    let declared = rec?.declareDate ?? null;
+    if (!rec && doc.shipmentId) {
+      const [first] = await queryRows<{ declareDate: string | null }>(
+        db,
+        sql`SELECT to_char(min(declare_date), 'YYYY-MM-DD') AS "declareDate" FROM customs_declarations
+            WHERE shipment_id = ${doc.shipmentId as string} AND deleted_at IS NULL`,
+      );
+      declared = first?.declareDate ?? null;
+    }
+    header.declareDate = declared;
+  }
   const s = (v: unknown) => (v === null || v === undefined ? undefined : String(v));
+  let declared: BillingDoc['declared'] = null;
+  if (type === 'tax-invoices' || type === 'disbursements' || type === 'debit-notes') {
+    if (rec) {
+      if (rec.declareNo && rec.declareDate) declared = { no: rec.declareNo, date: rec.declareDate };
+    } else declared = await declaredByBl(doc.clientId as string, doc.hbl as string | null);
+  }
   return {
     id,
     type,
@@ -2040,6 +2086,7 @@ export async function getDoc(type: BillingDocType, id: string): Promise<BillingD
     clientName: client!.name,
     accountingRecordId: (doc.accountingRecordId as string | null) ?? null,
     declareNo: rec?.declareNo ?? (doc.declareNo as string | null) ?? null,
+    declared,
     header,
     lines: lines.map((l) => ({
       id: l.id as string,
@@ -2082,6 +2129,7 @@ export function previewDoc(
     clientCode: string;
     clientName: string;
     declareNo: string | null;
+    declareDate: string;
     recordId: string;
   },
 ): BillingDoc {
@@ -2112,6 +2160,7 @@ export function previewDoc(
     clientName: meta.clientName,
     accountingRecordId: meta.recordId,
     declareNo: meta.declareNo,
+    declared: meta.declareNo ? { no: meta.declareNo, date: meta.declareDate } : null,
     header,
     lines: lines.map((l, i) => ({
       id: String(i + 1),
@@ -2163,6 +2212,16 @@ type ListParams = {
   dir?: 'asc' | 'desc' | undefined;
 };
 
+/**
+ * A credit note's or record summary's status as its maker's list shows it: Draft, Revised (sent
+ * back), ISSUED (Submitted, not looked at yet), accounting's check once there is one, or VOID.
+ */
+const MAKER_STATUS = sql`CASE WHEN t.status = 'VOID' THEN 'VOID'
+    WHEN t.status = 'DRAFT' AND t.review_status = 'REVISED' THEN 'REVISED'
+    WHEN t.status = 'DRAFT' THEN 'DRAFT'
+    WHEN t.review_status = 'UNCHECKED' THEN 'ISSUED'
+    ELSE t.review_status::text END`;
+
 const LIST_FROM = (type: BillingDocType) => sql`
     FROM ${sql.raw(CONFIG[type].sqlTable)} t JOIN clients cl ON cl.id = t.client_id
     LEFT JOIN accounting_records a ON a.id = t.accounting_record_id LEFT JOIN customs_declarations d ON d.id = a.declaration_id
@@ -2189,6 +2248,22 @@ function listColumns(type: BillingDocType): Record<BillingListColumn, { value: S
     freight: same(sql`s.transport_mode::text`),
     total: { value: sql`t.total::text`, order: sql`t.total` },
     status: same(sql`t.status::text`),
+    type: same(sql`NULL::text`),
+    invNo: same(sql`NULL::text`),
+    port: same(sql`NULL::text`),
+    // Record Summary's list shows the summary's own shipment details.
+    ...(type === 'record-summaries'
+      ? {
+          number: { value: numCol, order: numberOrder(numCol) },
+          client: same(sql`upper(cl.name)`),
+          type: same(sql`t.direction::text`),
+          declareNo: same(sql`coalesce(t.declare_no, d.declare_no)`),
+          invNo: same(sql`CASE WHEN a.id IS NULL THEN t.inv_no ELSE a.inv_no END`),
+          port: same(sql`(SELECT upper(p.short_name) FROM ports p WHERE p.id = t.port_id)`),
+          freight: same(sql`t.transport_mode::text`),
+          status: same(MAKER_STATUS),
+        }
+      : {}),
   };
 }
 
@@ -2447,13 +2522,7 @@ export async function releaseInvoiceSet(
 
 /* ---------- Accounting's check of submitted credit notes ---------- */
 
-/**
- * Submitted (issued) credit notes for Accounting → Credit Note, with the shipment's
- * direction and mode, plus Checked / Unchecked / Revised counts for the same filters.
- */
-export async function listCreditNoteReview(p: {
-  page: number;
-  pageSize: number;
+type CreditNoteReviewParams = {
   q?: string | undefined;
   clientId?: string | undefined;
   clientIds?: string[] | undefined;
@@ -2464,7 +2533,62 @@ export async function listCreditNoteReview(p: {
   /** The broker's own list (sidebar → Credit Note): drafts and void too, optionally one status. */
   allStatuses?: boolean;
   status?: string | undefined;
-}): Promise<Paginated<CreditNoteReviewRow> & { counts: CreditNoteReviewCounts }> {
+  /** Excel-style header filters, keyed as CN_REVIEW_COLUMNS. */
+  filters?: HeaderFilters | undefined;
+};
+
+/** CN26-037 / RS26-037 in number order: year 26, then no. 37 ([0-9]: the sql tag drops backslashes). */
+const numberOrder = (no: SQL) =>
+  sql`(substring(${no} from '^[A-Z]+([0-9]+)-')::int * 100000 + substring(${no} from '([0-9]+)$')::int)`;
+
+/**
+ * Broker Payments' columns for the header filters and sort (keys as the page's columns).
+ * Status is the review status (with "WITH_BROKER" for a note sent back and still a draft).
+ */
+const CN_REVIEW_COLUMNS: FilterColumns = {
+  number: { value: sql`t.cn_no`, order: numberOrder(sql`t.cn_no`) },
+  client: { value: sql`upper(cl.name)` },
+  type: { value: sql`x.direction::text` },
+  declareNo: { value: sql`t.declare_no` },
+  date: { value: sql`to_char(t.cn_date, 'YYYY-MM-DD')`, order: sql`t.cn_date` },
+  quantity: { value: sql`t.quantity_text` },
+  port: { value: sql`po.short_name` },
+  freight: { value: sql`x.transport_mode::text` },
+  total: { value: sql`t.total::text`, order: sql`t.total` },
+  status: {
+    value: sql`CASE WHEN t.status = 'DRAFT' AND t.review_status = 'REVISED' THEN 'WITH_BROKER'
+                    ELSE t.review_status::text END`,
+  },
+};
+
+/** The broker's own list (sidebar → Credit Note): the same columns, Status as that list shows it. */
+const CN_LIST_COLUMNS: FilterColumns = { ...CN_REVIEW_COLUMNS, status: { value: MAKER_STATUS } };
+const cnColumns = (p: CreditNoteReviewParams) =>
+  p.allStatuses ? CN_LIST_COLUMNS : CN_REVIEW_COLUMNS;
+
+/** A header sort ("key", or "-key" for descending) ahead of the list's own order. */
+function reviewSort(cols: FilterColumns, sort: string | undefined): SQL {
+  const key = sort?.replace(/^-/, '');
+  const col = key && Object.hasOwn(cols, key) ? cols[key] : undefined;
+  return col
+    ? sql`${columnOrder(col)} ${sql.raw(sort!.startsWith('-') ? 'DESC' : 'ASC')} NULLS LAST, `
+    : sql``;
+}
+
+const CN_REVIEW_FROM = sql`
+    FROM credit_notes t JOIN clients cl ON cl.id = t.client_id
+    LEFT JOIN ports po ON po.id = t.port_id
+    LEFT JOIN accounting_records a ON a.id = t.accounting_record_id
+    LEFT JOIN LATERAL (
+      SELECT s.direction, s.transport_mode
+      FROM customs_declarations d JOIN shipments s ON s.id = d.shipment_id
+      WHERE d.id = a.declaration_id
+         OR (a.declaration_id IS NULL AND d.deleted_at IS NULL AND lower(d.declare_no) = lower(t.declare_no))
+      ORDER BY d.created_at DESC LIMIT 1
+    ) x ON true`;
+
+/** The list's conditions (not the status tab); `except` leaves out that column's header filter. */
+function creditNoteReviewWhere(p: CreditNoteReviewParams, except?: string): SQL[] {
   const c = p.allStatuses
     ? [p.status ? sql`t.status = ${p.status}` : sql`true`]
     : // Submitted ones, plus those sent back to the broker that are still being revised.
@@ -2479,17 +2603,25 @@ export async function listCreditNoteReview(p: {
     const like = likePattern(p.q.replace(/\s+/g, ''));
     c.push(sql`(replace(t.declare_no, ' ', '') ILIKE ${like} OR t.cn_no ILIKE ${like})`);
   }
-  const from = sql`
-    FROM credit_notes t JOIN clients cl ON cl.id = t.client_id
-    LEFT JOIN ports po ON po.id = t.port_id
-    LEFT JOIN accounting_records a ON a.id = t.accounting_record_id
-    LEFT JOIN LATERAL (
-      SELECT s.direction, s.transport_mode
-      FROM customs_declarations d JOIN shipments s ON s.id = d.shipment_id
-      WHERE d.id = a.declaration_id
-         OR (a.declaration_id IS NULL AND d.deleted_at IS NULL AND lower(d.declare_no) = lower(t.declare_no))
-      ORDER BY d.created_at DESC LIMIT 1
-    ) x ON true`;
+  c.push(...headerFilterConds(cnColumns(p), p.filters, except));
+  return c;
+}
+
+/**
+ * Submitted (issued) credit notes for Accounting → Broker Payments, with the shipment's
+ * direction and mode, plus the status counts for the same filters (header filters included).
+ */
+export async function listCreditNoteReview(
+  p: CreditNoteReviewParams & {
+    page: number;
+    pageSize: number;
+    /** A header sort: a column key, "-key" for descending. */
+    sort?: string | undefined;
+  },
+): Promise<Paginated<CreditNoteReviewRow> & { counts: CreditNoteReviewCounts }> {
+  const c = creditNoteReviewWhere(p);
+  const from = CN_REVIEW_FROM;
+  const sorted = reviewSort(cnColumns(p), p.sort);
   const [counts] = await queryRows<CreditNoteReviewCounts>(
     db,
     sql`SELECT count(*)::int AS total,
@@ -2511,11 +2643,29 @@ export async function listCreditNoteReview(p: {
         ${from} ${whereAll(c)}
         -- By number, newest first: CN26-037 is year 26, no. 37 (the counter restarts each year).
         -- [0-9], not a backslash class: the sql tag drops backslashes.
-        ORDER BY substring(t.cn_no from '^CN([0-9]+)-')::int DESC NULLS FIRST,
+        ORDER BY ${sorted}substring(t.cn_no from '^CN([0-9]+)-')::int DESC NULLS FIRST,
                  substring(t.cn_no from '([0-9]+)$')::int DESC NULLS FIRST,
                  t.cn_date DESC, t.created_at DESC ${paginate(p.page, p.pageSize)}`,
   );
   return { ...toPaginated(rows, p.page, p.pageSize), counts: counts! };
+}
+
+/** A Broker Payments (or Credit Note list) column's values, under the list's other filters. */
+export async function creditNoteReviewColumnValues(
+  column: string,
+  p: CreditNoteReviewParams,
+): Promise<string[]> {
+  const cols = cnColumns(p);
+  const col = Object.hasOwn(cols, column) ? cols[column] : undefined;
+  if (!col) throw badRequest('Unknown column');
+  // The status tab narrows the values too, as it narrows the rows.
+  const c = creditNoteReviewWhere(p, column);
+  if (p.review) c.push(sql`t.review_status = ${p.review}`);
+  const rows = await queryRows<{ v: string }>(
+    db,
+    headerFilterValuesQuery(col, sql`${CN_REVIEW_FROM} ${whereAll(c)}`),
+  );
+  return [...new Set(rows.map((r) => r.v))];
 }
 
 /**
@@ -2629,13 +2779,7 @@ function creditNoteRecipients(creditNoteId: string, createdById: string | null) 
 
 /* ---------- Accounting's check of submitted record summaries ---------- */
 
-/**
- * Accounting → Expense to Clients: Operations' submitted record summaries (and those sent back
- * for revision), with Checked / Unchecked / Revised counts for the same filters.
- */
-export async function listRecordSummaryReview(p: {
-  page: number;
-  pageSize: number;
+type RecordSummaryReviewParams = {
   q?: string | undefined;
   clientId?: string | undefined;
   clientIds?: string[] | undefined;
@@ -2643,7 +2787,34 @@ export async function listRecordSummaryReview(p: {
   month?: number | undefined;
   year?: number | undefined;
   review?: string | undefined;
-}): Promise<Paginated<RecordSummaryReviewRow> & { counts: CreditNoteReviewCounts }> {
+  /** Excel-style header filters, keyed as RS_REVIEW_COLUMNS. */
+  filters?: HeaderFilters | undefined;
+};
+
+/**
+ * Expense to Clients' columns for the header filters and sort (keys as the page's columns).
+ */
+const RS_REVIEW_COLUMNS: FilterColumns = {
+  number: { value: sql`t.rs_no`, order: numberOrder(sql`t.rs_no`) },
+  client: { value: sql`upper(cl.name)` },
+  type: { value: sql`t.direction::text` },
+  declareNo: { value: sql`t.declare_no` },
+  date: { value: sql`to_char(t.summary_date, 'YYYY-MM-DD')`, order: sql`t.summary_date` },
+  invNo: { value: sql`coalesce(a.inv_no, t.inv_no)` },
+  quantity: { value: sql`t.quantity_text` },
+  port: { value: sql`po.short_name` },
+  freight: { value: sql`t.transport_mode::text` },
+  total: { value: sql`t.total::text`, order: sql`t.total` },
+  status: { value: sql`t.review_status::text` },
+};
+
+const RS_REVIEW_FROM = sql`
+    FROM record_summaries t JOIN clients cl ON cl.id = t.client_id
+    LEFT JOIN ports po ON po.id = t.port_id
+    LEFT JOIN accounting_records a ON a.id = t.accounting_record_id`;
+
+/** The list's conditions (not the status tab); `except` leaves out that column's header filter. */
+function recordSummaryReviewWhere(p: RecordSummaryReviewParams, except?: string): SQL[] {
   const c = [sql`(t.status = 'ISSUED' OR (t.status = 'DRAFT' AND t.review_status = 'REVISED'))`];
   if (p.clientId) c.push(sql`t.client_id = ${p.clientId}`);
   const scoped = clientCondition(sql`t.client_id`, p.clientIds);
@@ -2651,12 +2822,29 @@ export async function listRecordSummaryReview(p: {
   if (p.direction) c.push(sql`t.direction = ${p.direction}`);
   if (p.year) c.push(sql`extract(year FROM t.summary_date) = ${p.year}`);
   if (p.month) c.push(sql`extract(month FROM t.summary_date) = ${p.month}`);
-  if (p.q)
-    c.push(sql`replace(t.declare_no, ' ', '') ILIKE ${likePattern(p.q.replace(/\s+/g, ''))}`);
-  const from = sql`
-    FROM record_summaries t JOIN clients cl ON cl.id = t.client_id
-    LEFT JOIN ports po ON po.id = t.port_id
-    LEFT JOIN accounting_records a ON a.id = t.accounting_record_id`;
+  if (p.q) {
+    const like = likePattern(p.q.replace(/\s+/g, ''));
+    c.push(sql`(replace(t.declare_no, ' ', '') ILIKE ${like} OR t.rs_no ILIKE ${like})`);
+  }
+  c.push(...headerFilterConds(RS_REVIEW_COLUMNS, p.filters, except));
+  return c;
+}
+
+/**
+ * Accounting → Expense to Clients: Operations' submitted record summaries (and those sent back
+ * for revision), with the status counts for the same filters (header filters included).
+ */
+export async function listRecordSummaryReview(
+  p: RecordSummaryReviewParams & {
+    page: number;
+    pageSize: number;
+    /** A header sort: a column key, "-key" for descending. */
+    sort?: string | undefined;
+  },
+): Promise<Paginated<RecordSummaryReviewRow> & { counts: CreditNoteReviewCounts }> {
+  const c = recordSummaryReviewWhere(p);
+  const from = RS_REVIEW_FROM;
+  const sorted = reviewSort(RS_REVIEW_COLUMNS, p.sort);
   const [counts] = await queryRows<CreditNoteReviewCounts>(
     db,
     sql`SELECT count(*)::int AS total,
@@ -2670,16 +2858,33 @@ export async function listRecordSummaryReview(p: {
   if (p.review) c.push(sql`t.review_status = ${p.review}`);
   const rows = await queryRows<RecordSummaryReviewRow & { total_count: string }>(
     db,
-    sql`SELECT t.id, to_char(t.summary_date, 'YYYY-MM-DD') AS date,
+    sql`SELECT t.id, t.rs_no AS number, to_char(t.summary_date, 'YYYY-MM-DD') AS date,
           cl.id AS "clientId", cl.code AS "clientCode", cl.name AS "clientName",
           t.direction, t.transport_mode AS "transportMode", t.declare_no AS "declareNo",
           coalesce(a.inv_no, t.inv_no) AS "invNo", t.quantity_text AS "quantityText",
           po.short_name AS port, t.total::text AS total,
           t.status, t.review_status AS "reviewStatus", count(*) OVER () AS total_count
         ${from} ${whereAll(c)}
-        ORDER BY t.summary_date DESC, t.created_at DESC ${paginate(p.page, p.pageSize)}`,
+        ORDER BY ${sorted}t.summary_date DESC, t.created_at DESC ${paginate(p.page, p.pageSize)}`,
   );
   return { ...toPaginated(rows, p.page, p.pageSize), counts: counts! };
+}
+
+/** An Expense to Clients column's values for its header filter, under the list's other filters. */
+export async function recordSummaryReviewColumnValues(
+  column: string,
+  p: RecordSummaryReviewParams,
+): Promise<string[]> {
+  const col = Object.hasOwn(RS_REVIEW_COLUMNS, column) ? RS_REVIEW_COLUMNS[column] : undefined;
+  if (!col) throw badRequest('Unknown column');
+  // The status tab narrows the values too, as it narrows the rows.
+  const c = recordSummaryReviewWhere(p, column);
+  if (p.review) c.push(sql`t.review_status = ${p.review}`);
+  const rows = await queryRows<{ v: string }>(
+    db,
+    headerFilterValuesQuery(col, sql`${RS_REVIEW_FROM} ${whereAll(c)}`),
+  );
+  return [...new Set(rows.map((r) => r.v))];
 }
 
 /**

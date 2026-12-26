@@ -7,6 +7,7 @@ import { HeaderFilter } from '../components/HeaderFilter';
 import { TableState, ui } from '../components/ui';
 import { useLocalHeaderFilters, type LocalColumn } from '../components/useLocalHeaderFilters';
 import { SearchBox } from '../components/SearchBox';
+import { periodFilter } from '../lib/period';
 import { fmtDate } from '../lib/format';
 import { NewSealPlanModal } from './sealplans/NewSealPlanModal';
 import { SealPlanModal, type SealPlanTarget } from './sealplans/SealPlanModal';
@@ -61,7 +62,8 @@ export function SealPlansPage() {
 
   const thisYear = new Date().getFullYear();
   const year = Number(params.get('year')) || thisYear;
-  const month = params.get('month') ?? '';
+  // The current month unless another (or All) is picked.
+  const month = periodFilter(params).month ?? '';
   const clientId = params.get('clientId') ?? '';
   const q = params.get('q') ?? '';
   const list = useSealPlans({
@@ -119,7 +121,7 @@ export function SealPlansPage() {
             <select
               className={ui.input}
               value={month}
-              onChange={(e) => set('month', e.target.value)}
+              onChange={(e) => set('month', e.target.value || 'all')}
               aria-label="Month"
             >
               <option value="">All months</option>

@@ -97,7 +97,7 @@ export function InboxTable({ search }: { search?: string | undefined }) {
           <th>Date</th>
           <th>Quantity</th>
           <th>Port</th>
-          <th>Shipment by</th>
+          <th>Mode</th>
           <th className={t.num}>Clear fee</th>
           <th>Remark from accounting</th>
           <th>Action</th>

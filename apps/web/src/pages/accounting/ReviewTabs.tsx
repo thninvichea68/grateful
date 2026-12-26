@@ -69,20 +69,24 @@ export function ReviewTabs({
 }) {
   return (
     <div className={s.tabs} role="tablist" aria-label="Filter by status">
-      {TABS.map((t) => (
-        <button
-          key={t.label}
-          type="button"
-          role="tab"
-          className={s.tab}
-          aria-selected={value === t.review}
-          onClick={() => onChange(t.review)}
-        >
-          <span className={s.tabIcon}>{t.icon ?? allIcon}</span>
-          {t.label}
-          <span className={s.tabCount}>{counts?.[t.count] ?? '–'}</span>
-        </button>
-      ))}
+      {TABS.map((t) => {
+        const n = counts?.[t.count];
+        return (
+          <button
+            key={t.label}
+            type="button"
+            role="tab"
+            className={s.tab}
+            aria-selected={value === t.review}
+            onClick={() => onChange(t.review)}
+          >
+            <span className={s.tabIcon}>{t.icon ?? allIcon}</span>
+            {t.label}
+            {/* No badge at 0 (or while the counts load). */}
+            {!!n && <span className={s.tabCount}>{n}</span>}
+          </button>
+        );
+      })}
     </div>
   );
 }

@@ -112,7 +112,7 @@ export async function prefill(
            d.declare_no AS "declareNo", s.id AS "shipmentId", s.reference AS "shipmentReference", s.direction, s.transport_mode AS "transportMode", s.load_type AS "loadType", s.flight_no AS "flightNo", s.forwarder_id AS "forwarderId",
            coalesce(d.port_id, s.clearance_port_id) AS "portId", p.short_name AS "portName", oc.name AS "originName", dc.name AS "destinationName",
            c.name AS "clientName", c.legal_name AS "legalName", c.legal_name_km AS "legalNameKm", c.address, c.vattin,
-           s.shipper_name AS shipper, cn.name AS consignee, s.hbl_no AS hbl, s.quantity::text AS quantity, s.quantity_unit AS "quantityUnit",
+           s.shipper_name AS shipper, upper(cn.name) AS consignee, s.hbl_no AS hbl, s.quantity::text AS quantity, s.quantity_unit AS "quantityUnit",
            (SELECT string_agg(container_no, ', ' ORDER BY sort_order) FROM containers WHERE shipment_id = s.id) AS containers,
            (SELECT size::text FROM containers WHERE shipment_id = s.id ORDER BY sort_order LIMIT 1) AS "containerSize",
            ${shipmentCbm()}::text AS cbm,
@@ -190,7 +190,11 @@ export async function prefill(
         invoiceDate: c.invDate,
         exchangeRate: c.exchangeRate,
         vatRate: c.vatRate,
-        lines: [line(fee, c.invRevenue, shipUnit)],
+        // The summary's tax invoice lines (the processing fee in both languages, then any other
+        // service marked VAT); without a checked summary, the ledger's service fee.
+        lines: (await summaryLines('tax-invoices', recordId, fee)) ?? [
+          line(fee, c.invRevenue, shipUnit),
+        ],
       };
     case 'disbursements':
       return {
@@ -242,6 +246,8 @@ export async function prefill(
         forwarderId: c.forwarderId,
         portId: c.portId,
         declareNo: c.declareNo,
+        // Not a document field: the shipping plan's declare date, printed as DECLARE DATE.
+        declareDate: c.declareDate,
         shipmentId: c.shipmentId,
         // Not a document field: shown in the editor's Shipment Ref box.
         shipmentReference: c.shipmentReference,
@@ -271,14 +277,17 @@ export async function prefill(
 }
 
 /**
- * A shipment's Disbursement or Debit Note lines from its checked record summary: the priced
- * receipt lines (DIS) or the other charges (DN), as on the summary. Null without one.
+ * A shipment's Tax Invoice, Disbursement or Debit Note lines from its checked record summary:
+ * the priced VAT-charged services (INV), receipt lines (DIS) or the other charges (DN), as on
+ * the summary. Null without one.
  * With the agency invoice / THC billed apart (an AGENCY ledger row), the agency row's DIS has
  * the THC / HBL lines alone and the services' DIS and DN leave them out.
  */
 export async function summaryLines(
-  type: 'disbursements' | 'debit-notes',
+  type: 'tax-invoices' | 'disbursements' | 'debit-notes',
   recordId: string | null,
+  /** Tax invoice: how the processing fee reads on it (Khmer / English). */
+  feeText?: string,
 ): Promise<BillingLineInput[] | null> {
   if (!recordId) return null;
   const [rec] = await queryRows<{ agency: boolean; apart: boolean }>(
@@ -311,7 +320,7 @@ export async function summaryLines(
         ORDER BY l.line_no`,
   );
   const own = rec.agency && rows.some((l) => l.own);
-  const want = type === 'disbursements' ? 'DIS' : 'DN';
+  const want = type === 'tax-invoices' ? 'INV' : type === 'disbursements' ? 'DIS' : 'DN';
   const keep = (l: {
     description: string;
     mark: string;
@@ -328,6 +337,17 @@ export async function summaryLines(
     .filter((l) => Number(l.unitPrice) > 0 && keep(l))
     .map(({ own: _own, ...l }) => ({
       ...l,
+      // On the tax invoice the processing fee reads in both languages, and the VAT is its own
+      // column, not a Mark.
+      ...(type === 'tax-invoices'
+        ? {
+            description:
+              feeText && /^\s*(IMPORT|EXPORT)\s+PROCESSING\s+FEE\b/i.test(l.description)
+                ? feeText
+                : l.description,
+            mark: '',
+          }
+        : {}),
       qty: n(String(l.qty)),
       unit: billingUnit(l.description, l.unit),
       unitPrice: n(String(l.unitPrice)),

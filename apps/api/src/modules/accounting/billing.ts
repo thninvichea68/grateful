@@ -83,6 +83,7 @@ interface LedgerPart {
   invDate: string;
   /** Null while customs has not numbered the declaration (approved summary, pending). */
   declareNo: string | null;
+  declareDate: string;
   shipmentId: string;
   shipmentReference: string;
   direction: 'IMPORT' | 'EXPORT';
@@ -258,6 +259,7 @@ export async function clientMonth(clientId: string, month: string): Promise<Bill
     db,
     sql`
     SELECT a.id AS "recordId", a.kind, to_char(a.inv_date, 'YYYY-MM-DD') AS "invDate", d.declare_no AS "declareNo",
+           to_char(d.declare_date, 'YYYY-MM-DD') AS "declareDate",
            s.id AS "shipmentId", s.reference AS "shipmentReference", s.direction,
            s.transport_mode AS "transportMode", s.load_type AS "loadType", s.hbl_no AS hbl,
            (SELECT string_agg(container_no, ', ' ORDER BY sort_order) FROM containers WHERE shipment_id = s.id) AS containers,
@@ -372,6 +374,7 @@ export async function clientMonth(clientId: string, month: string): Promise<Bill
       separable: l.separable,
       invDate: l.invDate,
       declareNo: l.declareNo,
+      declareDate: l.declareDate,
       shipmentId: l.shipmentId,
       shipmentReference: l.shipmentReference,
       direction: l.direction,
@@ -674,10 +677,12 @@ export async function createDrafts(
         continue;
       const draft = await prefill(type, r.recordId);
       let copiedFrom: string | null = null;
-      // A checked record summary's lines win over copying the last document.
+      // A checked record summary's lines win over copying the last document; a tax invoice's
+      // only once the summary bills more than the processing fee on it.
       const fromSummary =
-        (type === 'disbursements' || type === 'debit-notes') &&
-        !!(await summaryLines(type, r.recordId));
+        type === 'disbursements' || type === 'debit-notes'
+          ? !!(await summaryLines(type, r.recordId))
+          : ((await summaryLines('tax-invoices', r.recordId))?.length ?? 0) > 1;
       if (input.lines === 'previous' && !fromSummary) {
         const prev = await previousLines(type, clientId, r.recordId);
         if (prev) {
@@ -815,6 +820,7 @@ export async function pack(
             clientCode: m.client.code,
             clientName: m.client.name,
             declareNo: r.declareNo,
+            declareDate: r.declareDate,
             recordId: r.recordId,
           }),
         );

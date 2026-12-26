@@ -9,14 +9,13 @@ import {
   type PaymentMethod,
   type StatementKind,
 } from '@gs/shared';
-import { useAuth } from '../../auth/AuthProvider';
 import { useCompany, type CompanyInfo } from '../../features/accounting';
 import { useBillingPack, useReceipt } from '../../features/billing';
 import {
   PACK_PARTS as PARTS,
   periodCode,
   periodRange,
-  STATEMENT_TITLE,
+  periodTitle,
   type PackPart as Part,
 } from '../accounting/billingUi';
 import { DebitNote, Masthead, sheetClass, TaxOrDisbursement } from './InvoicePrint';
@@ -26,10 +25,8 @@ import { useAutoPrint } from './useAutoPrint';
 
 const money = (v: string | number | null | undefined) =>
   Number(v ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-/** 2026-09-03 → 03-09-2026, the date style of the Excel statements and receipts. */
-const dmy = (iso: string) => `${iso.slice(8, 10)}-${iso.slice(5, 7)}-${iso.slice(0, 4)}`;
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-/** 2026-09-30 → 30-Sep-26, the official receipt's date (as on the Excel OR-INV sheet). */
+/** 2026-09-30 → 30-Sep-26, the official receipt's and the checklist's date (as in Excel). */
 const receiptDate = (iso: string) =>
   `${iso.slice(8, 10)}-${MON[Number(iso.slice(5, 7)) - 1]}-${iso.slice(2, 4)}`;
 /** The receipt's payment boxes, in the Excel's order and wording. */
@@ -77,7 +74,6 @@ export function PrintPackPage() {
   const record = params.get('record') || undefined;
   const pack = useBillingPack(clientId, month, record);
   const company = useCompany();
-  const { user } = useAuth();
   const asked = params.get('parts')?.split(',') ?? PARTS.map(([k]) => k);
   const on = (k: Part) => asked.includes(k);
   const toggle = (k: Part) => {
@@ -163,8 +159,8 @@ export function PrintPackPage() {
     );
   if (on('checklist'))
     sheets.push(
-      <div className={s.sheet} key="checklist">
-        <ChecklistSheet pack={d} month={month} c={c} preparedBy={user?.fullName ?? ''} />
+      <div className={`${s.sheet} ${p.checklistSheet}`} key="checklist">
+        <ChecklistSheet pack={d} c={c} />
       </div>,
     );
 
@@ -458,80 +454,79 @@ export function ReceiptBlock({ r, c }: { r: ReceiptView; c: CompanyInfo }) {
   );
 }
 
-/** The checklist's rows (sheet and Excel): each shipment's issued documents, then the rest. */
-export function checklistRows(pack: BillingPack, month: string) {
+/** Shown where a document has no declaration, bill of lading or declare date. */
+const NON = 'NON';
+
+/**
+ * The checklist's rows (sheet and Excel), one per set of originals. A shipment's documents are
+ * one set, named by its tax invoice, else its disbursement, else its debit note; then the
+ * issued documents tied to no shipment. DATE is the customs declare date. Statements and receipts are not listed.
+ */
+export function checklistRows(pack: BillingPack) {
   const issued = (list: { number: string | null; status: string }[]) =>
     list.filter((x) => x.status === 'ISSUED').map((x) => x.number ?? '');
   const rows: { doc: string; declare: string; date: string }[] = [];
   for (const r of pack.rows) {
-    const docs = [
-      ...issued(r.docs['tax-invoices']),
-      ...issued(r.docs.disbursements),
-      ...issued(r.docs['debit-notes']),
-    ];
-    if (docs.length)
+    const set = [r.docs['tax-invoices'], r.docs.disbursements, r.docs['debit-notes']]
+      .map(issued)
+      .find((nos) => nos.length);
+    if (set)
       rows.push({
-        doc: docs.join(' · '),
-        declare: r.declareNo ?? r.shipmentReference,
-        date: r.invDate,
+        doc: set.join(' · '),
+        declare: r.declareNo || r.hbl || NON,
+        date: r.declareNo ? r.declareDate : NON, // only an estimate until customs numbers it
       });
   }
-  for (const o of pack.others.filter((x) => x.status === 'ISSUED'))
+  for (const o of pack.others.filter((x) => x.status === 'ISSUED')) {
+    // One typed with a bill of lading is for a shipment; a monthly fee has none.
+    const doc = pack.docs.find((d) => d.id === o.id);
     rows.push({
-      doc: `${o.number ?? ''}${o.reference ? ` (${o.reference})` : ''}`,
-      declare: '',
-      date: o.date,
+      doc: o.number ?? '',
+      declare: doc?.header.hbl || NON,
+      date: doc?.declared?.date ?? NON,
     });
-  for (const kind of ['INVOICE', 'DEBIT_NOTE'] as const)
-    if (pack.statements[kind].lines.length)
-      rows.push({
-        doc: `${periodCode(month)} ACCOUNT STATEMENT (${STATEMENT_TITLE[kind].toUpperCase()})`,
-        declare: '',
-        date: '',
-      });
-  for (const r of [...pack.statements.INVOICE.receipts, ...pack.statements.DEBIT_NOTE.receipts])
-    if (r.status === 'ISSUED')
-      rows.push({ doc: `${r.receiptNo} (OFFICIAL RECEIPT)`, declare: '', date: r.receiptDate });
+  }
   return rows;
 }
 
-/** "IMP & EXP SHIPMENT-CHECKING LIST": the originals handed to the client, to sign for. */
-export function ChecklistSheet({
-  pack,
-  month,
-  c,
-  preparedBy,
-}: {
-  pack: BillingPack;
-  month: string;
-  c: CompanyInfo;
-  preparedBy: string;
-}) {
-  const rows = checklistRows(pack, month);
+/** "10 SETS". */
+const sets = (n: number) => `${n} ${n === 1 ? 'SET' : 'SETS'}`;
+
+/**
+ * "IMPORT & EXPORT SHIPMENT CHECKLIST": the originals handed to the client, to sign for. Its
+ * month is the one it is handed over in (the November documents go out in December).
+ */
+export function ChecklistSheet({ pack, c }: { pack: BillingPack; c: CompanyInfo }) {
+  const rows = checklistRows(pack);
   const clientName = (pack.client.legalName ?? pack.client.name).toUpperCase();
   return (
-    <>
-      <div className={p.clMeta}>
-        <div>
-          <b>From:</b> {c.nameEn}
-        </div>
-        <div>
-          <b>Date:</b> {dmy(today())}
-        </div>
-        <div>
-          <b>To:</b> {clientName}
-        </div>
-        <div />
-        <div className={p.clSubject}>
-          Subject: IMP &amp; EXP SHIPMENT-CHECKING LIST · {periodCode(month)}
-        </div>
+    <div className={p.checklist}>
+      <div className={p.clFrom}>
+        <span>FROM:</span>
+        <b>{c.nameEn}</b>
+      </div>
+      <div className={p.clTo}>
+        <span>TO:</span>
+        <b>{clientName}</b>
+      </div>
+      <div className={p.clSubject}>
+        <span>SUBJECT:</span>
+        <b>IMPORT &amp; EXPORT SHIPMENT CHECKLIST</b>
+        <b className={p.clMonth}>{periodTitle(today())}</b>
       </div>
       <table className={p.clTable}>
+        <colgroup>
+          <col style={{ width: '9.9%' }} />
+          <col style={{ width: '36.2%' }} />
+          <col style={{ width: '18%' }} />
+          <col style={{ width: '15.3%' }} />
+          <col style={{ width: '20.6%' }} />
+        </colgroup>
         <thead>
           <tr>
-            <th style={{ width: 40 }}>No</th>
-            <th>DOC NO</th>
-            <th>DECLARE NO</th>
+            <th>NO.</th>
+            <th>DOCUMENT NO.</th>
+            <th>DECLARE / BL NO.</th>
             <th>DATE</th>
             <th>REMARK</th>
           </tr>
@@ -539,34 +534,36 @@ export function ChecklistSheet({
         <tbody>
           {rows.map((r, i) => (
             <tr key={i}>
-              <td className={p.c}>{i + 1}</td>
+              <td>{i + 1}</td>
               <td>{r.doc}</td>
-              <td className={p.c}>{r.declare}</td>
-              <td className={p.c}>{r.date ? dmy(r.date) : ''}</td>
-              <td className={p.c}>ORIGINAL</td>
+              <td>{r.declare}</td>
+              <td>{r.date === NON ? NON : receiptDate(r.date)}</td>
+              <td>ORIGINAL</td>
             </tr>
           ))}
+          <tr className={p.clTotal}>
+            <td>TOTAL:</td>
+            <td>{sets(rows.length)}</td>
+            <td />
+            <td />
+            <td />
+          </tr>
         </tbody>
       </table>
-      <div className={p.clTotal}>TOTAL: {rows.length}</div>
       <div className={p.clSigns}>
         <div>
-          <b>PREPARED BY:</b>
-          NAME: {preparedBy}
-          <br />
-          DATE: {dmy(today())}
-          <br />
-          SIGNATURE: <span className={p.blank} />
+          <b>PREPARED BY: {c.nameEn}</b>
+          <div>NAME:</div>
+          <div>DATE:</div>
+          <div className={p.clSignature}>PREPARER&apos;S SIGNATURE</div>
         </div>
         <div>
           <b>RECEIVED BY: {clientName}</b>
-          NAME: <span className={p.blank} />
-          <br />
-          DATE: <span className={p.blank} />
-          <br />
-          SIGNATURE: <span className={p.blank} />
+          <div>NAME:</div>
+          <div>DATE:</div>
+          <div className={p.clSignature}>RECEIVER&apos;S SIGNATURE</div>
         </div>
       </div>
-    </>
+    </div>
   );
 }

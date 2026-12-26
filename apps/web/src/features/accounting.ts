@@ -253,6 +253,16 @@ export function useCreditNoteReview(q: Query) {
   });
 }
 
+/** A Broker Payments column's values for its header filter (null column: none open). */
+export function useCreditNoteReviewColumnValues(column: string | null, q: Query) {
+  return useQuery({
+    queryKey: [...KEY, 'cn-review', 'values', column, q],
+    queryFn: () =>
+      api<string[]>('/accounting/credit-notes/review/values', { query: { ...q, column } }),
+    enabled: !!column,
+  });
+}
+
 /** Sidebar → Credit Note: every credit note (drafts too) with shipment details. */
 export function useCreditNoteList(q: Query) {
   return useQuery({
@@ -260,6 +270,16 @@ export function useCreditNoteList(q: Query) {
     queryFn: () =>
       api<Paginated<CreditNoteReviewRow>>('/accounting/credit-notes/list', { query: q }),
     placeholderData: keepPreviousData,
+  });
+}
+
+/** A Credit Note list column's values for its header filter (null column: none open). */
+export function useCreditNoteListColumnValues(column: string | null, q: Query) {
+  return useQuery({
+    queryKey: [...KEY, 'cn-list', 'values', column, q],
+    queryFn: () =>
+      api<string[]>('/accounting/credit-notes/list/values', { query: { ...q, column } }),
+    enabled: !!column,
   });
 }
 
@@ -296,6 +316,16 @@ export function useRecordSummaryReview(q: Query) {
         { query: q },
       ),
     placeholderData: keepPreviousData,
+  });
+}
+
+/** An Expense to Clients column's values for its header filter (null column: none open). */
+export function useRecordSummaryReviewColumnValues(column: string | null, q: Query) {
+  return useQuery({
+    queryKey: [...KEY, 'rs-review', 'values', column, q],
+    queryFn: () =>
+      api<string[]>('/accounting/record-summaries/review/values', { query: { ...q, column } }),
+    enabled: !!column,
   });
 }
 

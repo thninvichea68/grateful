@@ -57,8 +57,18 @@ const doc = {
       subtotal: '62.70',
       mark: 'Receipt',
     },
+    {
+      id: '3',
+      lineNo: 3,
+      description: 'TRUCKING FEE',
+      qty: '1',
+      unit: '20GP',
+      unitPrice: '100',
+      subtotal: '100.00',
+      mark: '',
+    },
   ],
-  totals: { subtotal: '417.70', vat: '0', total: '417.70' },
+  totals: { subtotal: '517.70', vat: '0', total: '517.70' },
 } as unknown as BillingDoc;
 
 const company = {
@@ -104,7 +114,7 @@ describe('Record Summary', () => {
     ]);
   });
 
-  it('exports the sheet as on screen: letterhead, header box, gray table with formulas', async () => {
+  it('exports the sheet as on screen: letterhead, header box, spaced blocks with formulas', async () => {
     expect(recordSummaryFileName(doc)).toBe('RecordSummary_I_122050');
     await exportRecordSummaryExcel(doc, company, 'Sihanoukville Port', 'Maersk');
     expect(saved.name).toBe('RecordSummary_I_122050.xlsx');
@@ -137,7 +147,7 @@ describe('Record Summary', () => {
     expect(ws.getCell('C13').value).toBe('21-Aug-2026');
     expect(ws.getCell('G13').value).toBe('MAERSK');
 
-    // Table: gray header, lines with live formulas, TOTAL summing them.
+    // Table: navy header, lines with live formulas, TOTAL summing them.
     expect([1, 2, 4, 5, 6, 7, 8].map((c) => ws.getCell(15, c).value)).toEqual([
       'NO',
       'DESCRIPTION',
@@ -147,11 +157,24 @@ describe('Record Summary', () => {
       'SUBTOTAL',
       'MARK',
     ]);
-    expect(ws.getCell('A15').fill).toMatchObject({ fgColor: { argb: 'FFBDBDBD' } });
-    expect(ws.getCell('B16').value).toBe('THC FEE');
-    expect(ws.getCell('G16').value).toMatchObject({ formula: 'ROUND(D16*F16,2)', result: 355 });
-    expect(ws.getCell('H17').value).toBe('Receipt');
-    expect(ws.getCell('A18').value).toBe('TOTAL:');
-    expect(ws.getCell('G18').value).toMatchObject({ formula: 'SUM(G16:G17)', result: 417.7 });
+    expect(ws.getCell('A15').fill).toMatchObject({ fgColor: { argb: 'FF0B1F45' } });
+    // One block per bill: heading with its number, the lines, a subtotal, white space between; NO runs on.
+    expect(ws.getCell('A17').value).toBe('DISBURSEMENT');
+    expect(ws.getCell('C17').value).toBe('|  DIS232');
+    expect(ws.getCell('A17').fill).toMatchObject({ fgColor: { argb: 'FFD9E6F8' } });
+    expect(ws.getCell('B18').value).toBe('THC FEE');
+    expect(ws.getCell('G18').value).toMatchObject({ formula: 'ROUND(D18*F18,2)', result: 355 });
+    expect(ws.getCell('H19').value).toBe('Receipt');
+    expect(ws.getCell('A20').value).toBe('SUBTOTAL DISBURSEMENT:');
+    expect(ws.getCell('G20').value).toMatchObject({ formula: 'SUM(G18:G19)', result: 417.7 });
+    expect(ws.getRow(21).height).toBe(9);
+    expect(ws.getCell('A22').value).toBe('DEBIT NOTE');
+    expect(ws.getCell('C22').value).toBe('|  JR2608001');
+    expect(ws.getCell('A24').border.left).toBeTruthy();
+    expect(ws.getCell('A23').value).toBe(3);
+    expect(ws.getCell('B23').value).toBe('TRUCKING FEE');
+    expect(ws.getCell('G24').value).toMatchObject({ formula: 'SUM(G23:G23)', result: 100 });
+    expect(ws.getCell('A26').value).toBe('TOTAL:');
+    expect(ws.getCell('G26').value).toMatchObject({ formula: 'G20+G24', result: 517.7 });
   });
 });

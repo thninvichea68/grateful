@@ -171,6 +171,7 @@ describe('client billing: a client month', () => {
     const m = res.body;
     expect(m.client).toMatchObject({ code: 'JR' });
     expect(m.rows.map((r: { declareNo: string }) => r.declareNo)).toEqual(['E 264562', 'E 272714']);
+    expect(m.rows[0]).toMatchObject({ declareDate: '2026-09-02', invDate: '2026-09-03' });
     expect(m.rows[0].manual).toEqual({
       'tax-invoices': { number: 'GS26-001', total: '266.20' },
       disbursements: { number: 'DIS001', total: '637.25' },
@@ -209,6 +210,7 @@ describe('client billing: a client month', () => {
     // statements count them; the shipment with nothing yet has no sheets.
     const pack = (await acc('get', `/billing/${b.jr.id}/pack`, { query: { month: '2026-09' } }))
       .body;
+    expect(pack.docs[0].declared).toEqual({ no: 'E 264562', date: '2026-09-02' });
     expect(
       pack.docs.map((d: { type: string; number: string; date: string }) => [
         d.type,
@@ -500,6 +502,27 @@ describe('client billing: a client month', () => {
       'DIS002',
       'JR2609002',
     ]);
+  });
+
+  it('a document made on its own takes the declaration of the shipment with its bill of lading', async () => {
+    await shipment(b.jr.id, 'E 245477', '2026-08-14', { hbl: 'ZIMUPKH003138171' });
+    const pre = (
+      await acc('get', '/docs/debit-notes/prefill', {
+        query: { clientId: b.jr.id, date: '2026-09-30' },
+      })
+    ).body;
+    for (const hbl of ['ZIMUPKH003138171', 'UNKNOWN1']) {
+      const dn = await acc('post', '/docs/debit-notes', {
+        body: { ...pre, hbl, lines: [line('DOCUMENT FEE', '10', 'SET')] },
+      });
+      expect(dn.status).toBe(201);
+    }
+    const pack = (await acc('get', `/billing/${b.jr.id}/pack`, { query: { month: '2026-09' } }))
+      .body;
+    const declared = (hbl: string) =>
+      pack.docs.find((d: { header: { hbl: string } }) => d.header.hbl === hbl).declared;
+    expect(declared('ZIMUPKH003138171')).toEqual({ no: 'E 245477', date: '2026-08-14' });
+    expect(declared('UNKNOWN1')).toBeNull();
   });
 
   it('a monthly-fee debit note starts from the client and bills under its own reference', async () => {

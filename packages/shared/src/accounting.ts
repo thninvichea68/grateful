@@ -185,13 +185,21 @@ export function computeLinesTotal(lines: { qty: Decimalish; unitPrice: Decimalis
   return sumMoney(lines.map((l) => lineAmount(l.qty, l.unitPrice)));
 }
 
+/** A Mark that charges VAT: "VAT 10%", "VAT 12.5%". */
+export const isVatMark = (mark: string | null | undefined): boolean =>
+  /^\s*VAT\s*[\d.]+\s*%\s*$/i.test(mark ?? '');
+
 /**
- * Credit notes and record summaries: the import / export processing fee is GS's own service,
- * charged with VAT on top (the document's percent; its Mark reads "VAT 10%"). Every other line
+ * Credit notes and record summaries: GS's own services, charged with VAT on top (the
+ * document's percent) and billed on the tax invoice. That is the import / export processing
+ * fee, and any other line whose Mark reads "VAT 10%" (a service added later). Every other line
  * is a pass-through.
  */
-export const isVatChargedLine = (description: string | null | undefined): boolean =>
-  /^\s*(IMPORT|EXPORT)\s+PROCESSING\s+FEE\b/i.test(description ?? '');
+export const isVatChargedLine = (
+  description: string | null | undefined,
+  mark?: string | null,
+): boolean =>
+  /^\s*(IMPORT|EXPORT)\s+PROCESSING\s+FEE\b/i.test(description ?? '') || isVatMark(mark);
 
 /** The multiplier a VAT-charged line's amount takes: 10% → 1.1. */
 export const vatFactor = (vatPercent: Decimalish = DEFAULT_VAT_PERCENT): number =>
@@ -201,13 +209,16 @@ export const vatFactor = (vatPercent: Decimalish = DEFAULT_VAT_PERCENT): number 
 export function chargeLineAmount(
   line: {
     description?: string | null;
+    mark?: string | null;
     qty: Decimalish;
     unitPrice: Decimalish;
   },
   vatPercent: Decimalish = DEFAULT_VAT_PERCENT,
 ): number {
   const amount = lineAmount(line.qty, line.unitPrice);
-  return isVatChargedLine(line.description) ? lineAmount(amount, vatFactor(vatPercent)) : amount;
+  return isVatChargedLine(line.description, line.mark)
+    ? lineAmount(amount, vatFactor(vatPercent))
+    : amount;
 }
 
 /**
@@ -281,16 +292,13 @@ export const recordSummaryItems = (
   );
 
 /**
- * A line's Mark at the document's VAT percent: the processing fee's "VAT 10%" follows the
- * percent (e.g. "VAT 12%"); any other Mark stays as typed.
+ * A line's Mark at the document's VAT percent: a "VAT 10%" Mark (the processing fee, or another
+ * tax invoice line) follows the percent (e.g. "VAT 12%"); any other Mark stays as typed.
  */
 export const vatMark = (
   line: { description?: string | null; mark?: string | null },
   vatPercent: Decimalish = DEFAULT_VAT_PERCENT,
-): string | null =>
-  isVatChargedLine(line.description) && /^\s*VAT\s*[\d.]+\s*%\s*$/i.test(line.mark ?? '')
-    ? vatLabel(vatPercent)
-    : (line.mark ?? null);
+): string | null => (isVatMark(line.mark) ? vatLabel(vatPercent) : (line.mark ?? null));
 
 /** Charges billed per set, whatever the shipment. */
 export const PER_SET_CHARGES = [
@@ -385,7 +393,8 @@ export const followShipmentUnit = (
 
 /**
  * Where a record summary line goes ("Accountant (Monthly) data flow"):
- * - INV: the Import / Export Processing Fee (GS's service, VAT 10% on top);
+ * - INV: the Import / Export Processing Fee and any line marked "VAT 10%" (GS's services,
+ *   VAT on top);
  * - DIS: every line marked "Receipt" (paid on the client's behalf and re-billed at cost),
  *   except LOLO Empty Container, which is billed on the debit note even with a receipt;
  * - DN: everything else (trucking, handling, document, permit, LOLO empty container…).
@@ -406,7 +415,7 @@ export function recordSummaryLedgerGroup(
   ledgerType?: string | null,
 ): RecordSummaryLedgerGroup {
   if (ledgerType === 'INV' || ledgerType === 'DIS' || ledgerType === 'DN') return ledgerType;
-  if (isVatChargedLine(description)) return 'INV';
+  if (isVatChargedLine(description, mark)) return 'INV';
   if (/^\s*LOLO\s+EMPTY\s+CONTAINER\b/i.test(description)) return 'DN';
   if (/^\s*receipts?\s*$/i.test(mark ?? '')) return 'DIS';
   return 'DN';
@@ -442,7 +451,12 @@ export function recordSummaryLedger(
 
 /** Sum of credit note / record summary lines (see {@link chargeLineAmount}). */
 export function computeChargeLinesTotal(
-  lines: { description?: string | null; qty: Decimalish; unitPrice: Decimalish }[],
+  lines: {
+    description?: string | null;
+    mark?: string | null;
+    qty: Decimalish;
+    unitPrice: Decimalish;
+  }[],
   vatPercent: Decimalish = DEFAULT_VAT_PERCENT,
 ): number {
   return sumMoney(lines.map((l) => chargeLineAmount(l, vatPercent)));

@@ -569,6 +569,19 @@ function noteDocCell(
   byNo.set(d.number, cells);
 }
 
+/**
+ * The shipment's declare no. and declare date in the column after the sheet's last, on the rows
+ * of the document's number and date: outside the print area, for reference on screen only.
+ */
+function declaredBeside(ws: Worksheet, d: BillingDoc, row: number, col: number) {
+  if (!d.declared) return;
+  ws.getColumn(col).width = px(84)[0]!.width;
+  put(ws, row, [col, col], d.declared.no, f(EN, 10));
+  put(ws, row + 1, [col, col], dateCell(d.declared.date), f(EN, 10), 'left', {
+    numFmt: 'dd\\-mmm\\-yy',
+  });
+}
+
 /** A shipment detail's value, or a formula pointing at the same value on another sheet. */
 function linked(cells: Shared | null, key: string, value: string | number, prefix = ''): Value {
   const at = cells?.get(key);
@@ -746,6 +759,8 @@ function taxOrDisbursement(
   P(row + 1, [RC, RC], tax ? 'កាលបរិច្ឆេទ / Invoice Date: ' : 'កាលបរិច្ឆេទ / DIS-Date: ', kmLbl);
   copy(row + 1, VC, longDate(d.date), val, '', 'date');
   noteDocCell(wb, d, 'date', ws, row + 1, VC + o, longDate(d.date));
+  // Once, after the last column: beside a disbursement, the tax invoice leaves it to that.
+  if (o || !pair.foot) declaredBeside(ws, d, row, 9 + o);
   for (const [i, [lbl, value, fmt]] of rights.entries()) {
     if (i < 3) continue;
     copy(row + i, RC, lbl, ship, '', `${lbl.trim()}#label`);
@@ -1041,6 +1056,7 @@ function debitNote(wb: Workbook, ws: Worksheet, d: BillingDoc): string {
       );
     if (i < 2) noteDocCell(wb, d, i === 0 ? 'number' : 'date', ws, at, vc, x.value);
   });
+  declaredBeside(ws, d, top0, 7);
   let r = Math.max(leftEnd, top0 + rightRows.length);
   for (let k = top0; k < r; k++) height(ws, k, 15);
   height(ws, r, 28); // one blank line before the table

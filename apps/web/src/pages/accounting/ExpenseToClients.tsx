@@ -1,17 +1,33 @@
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import type { RecordSummaryReviewRow } from '@gs/shared';
-import { useRecordSummaryReview, useSetRecordSummaryReview } from '../../features/accounting';
+import type { CreditNoteReviewStatus, RecordSummaryReviewRow } from '@gs/shared';
+import {
+  useRecordSummaryReview,
+  useRecordSummaryReviewColumnValues,
+  useSetRecordSummaryReview,
+} from '../../features/accounting';
 import { useLookups } from '../../features/hooks';
 import { ErrorBanner, Modal, Pager, ui } from '../../components/ui';
 import { SearchBox } from '../../components/SearchBox';
+import { HeaderFilter } from '../../components/HeaderFilter';
+import { useHeaderFilters } from '../../components/useHeaderFilters';
 import { DirectionToggle } from '../../components/DirectionToggle';
 import { useToast } from '../../components/Toast';
 import { fmtDateFull, fmtMoney } from '../../lib/format';
+import { periodFilter } from '../../lib/period';
 import { icons } from '../../layout/icons';
 import { MODE, MONTHS, REVIEW } from './CreditNotesReview';
 import s from './CreditNotesReview.module.css';
 import { ReviewTabs } from './ReviewTabs';
+
+/** The Status filter's values as the column shows them. */
+const statusLabel = (v: string) => REVIEW[v as CreditNoteReviewStatus]?.label ?? v;
+
+/**
+ * The columns' least widths (px), No. to Status, sharing out what is left in proportion: the
+ * same on every page, whatever its rows hold.
+ */
+const COLS = [48, 90, 172, 82, 120, 108, 120, 104, 122, 124, 94, 136];
 
 /**
  * Accounting → Expense to Clients: Operations' submitted Record Summaries, for accounting to
@@ -25,17 +41,27 @@ export function ExpenseToClients() {
   const lookups = useLookups();
   const [params, setParams] = useSearchParams();
   const get = (k: string) => params.get(k) || undefined;
+  // The current month and year unless others (or All) are picked.
+  const period = periodFilter(params);
   const q = {
     page: Number(params.get('page') ?? 1),
     pageSize: Number(params.get('pageSize') ?? 50),
     clientId: get('clientId'),
     direction: get('direction'),
     q: get('q'),
-    month: get('month'),
-    year: get('year'),
+    month: period.month,
+    year: period.year,
     review: get('review'),
   };
-  const list = useRecordSummaryReview(q);
+  // Excel-style header filters (?f=) and sort (?sort=key / -key), as on Broker Payments.
+  const header = useHeaderFilters(params, setParams);
+  const sort = get('sort');
+  const list = useRecordSummaryReview({ ...q, filters: header.raw, sort });
+  const { page: _page, pageSize: _size, ...valuesQuery } = q;
+  const colValues = useRecordSummaryReviewColumnValues(header.openCol, {
+    ...valuesQuery,
+    filters: header.raw,
+  });
   const set = (k: string, v: string) => {
     const next = new URLSearchParams(params);
     if (v) next.set(k, v);
@@ -47,7 +73,38 @@ export function ExpenseToClients() {
   const thisYear = new Date().getFullYear();
   const years = [thisYear, thisYear - 1, thisYear - 2];
   const open = (id: string) => navigate(`/accounting/record-summaries/${id}`);
-  const filtered = !!(q.clientId || q.direction || q.q || q.month || q.year || q.review);
+  const filtered = !!(
+    q.clientId ||
+    q.direction ||
+    q.q ||
+    period.changed ||
+    q.review ||
+    header.active ||
+    sort
+  );
+  /** A column header with its filter and sort. */
+  const head = (
+    col: string,
+    label: string,
+    o: { kind?: 'number' | 'date'; className?: string; format?: (v: string) => string } = {},
+  ) => (
+    <th className={o.className}>
+      <HeaderFilter
+        label={label}
+        kind={o.kind}
+        format={o.format}
+        open={header.openCol === col}
+        onOpen={() => header.setOpenCol(col)}
+        onClose={header.close}
+        values={header.openCol === col ? colValues.data : undefined}
+        loading={colValues.isLoading}
+        selected={header.filters[col]}
+        sort={sort === col ? 'asc' : sort === `-${col}` ? 'desc' : undefined}
+        onApply={(kept) => header.apply(col, kept)}
+        onSort={(d) => set('sort', d === 'asc' ? col : `-${col}`)}
+      />
+    </th>
+  );
 
   return (
     <section className={`view active ${s.page} ${s.fill}`}>
@@ -63,7 +120,7 @@ export function ExpenseToClients() {
         <div className={s.toolbar}>
           <SearchBox
             className={s.search}
-            placeholder="Search declare no., e.g. I 122050"
+            placeholder="Search declare no. or RS no., e.g. I 122050"
             defaultValue={q.q}
             onChange={(e) => set('q', e.target.value.trim())}
             aria-label="Search by declare no."
@@ -85,7 +142,7 @@ export function ExpenseToClients() {
           <select
             className={s.select}
             value={q.month ?? ''}
-            onChange={(e) => set('month', e.target.value)}
+            onChange={(e) => set('month', e.target.value || 'all')}
             aria-label="Month"
           >
             <option value="">All months</option>
@@ -98,7 +155,7 @@ export function ExpenseToClients() {
           <select
             className={s.select}
             value={q.year ?? ''}
-            onChange={(e) => set('year', e.target.value)}
+            onChange={(e) => set('year', e.target.value || 'all')}
             aria-label="Year"
           >
             <option value="">All years</option>
@@ -120,43 +177,54 @@ export function ExpenseToClients() {
         </div>
 
         <div className={s.scroll}>
-          <table className={s.table}>
+          <table
+            className={`${s.table} ${s.fixed}`}
+            style={{ minWidth: COLS.reduce((sum, w) => sum + w, 0) }}
+          >
+            <colgroup>
+              {COLS.map((w, i) => (
+                <col key={i} style={{ width: w }} />
+              ))}
+            </colgroup>
             <thead>
               <tr>
                 <th>No.</th>
-                <th>Client</th>
-                <th>Type</th>
-                <th>Declare No.</th>
-                <th>Date</th>
-                <th>Invoice No.</th>
-                <th>Quantity</th>
-                <th>Port</th>
-                <th>Shipment by</th>
-                <th className={s.num}>Total</th>
-                <th>Status</th>
+                {head('number', 'RS No.')}
+                {head('client', 'Client')}
+                {head('type', 'Type')}
+                {head('declareNo', 'Declare No.')}
+                {head('date', 'Date', { kind: 'date', format: fmtDateFull })}
+                {head('invNo', 'Invoice No.')}
+                {head('quantity', 'Quantity')}
+                {head('port', 'Port')}
+                {head('freight', 'Mode', { format: (v) => MODE[v] ?? v })}
+                {head('total', 'Total', { kind: 'number', className: s.num, format: fmtMoney })}
+                {head('status', 'Status', { format: statusLabel })}
               </tr>
             </thead>
             <tbody>
               {list.isLoading && (
                 <tr>
-                  <td colSpan={11} className={s.empty}>
+                  <td colSpan={12} className={s.empty}>
                     Loading…
                   </td>
                 </tr>
               )}
               {list.data?.data.length === 0 && (
                 <tr>
-                  <td colSpan={11} className={s.empty}>
+                  <td colSpan={12} className={s.empty}>
                     <span className={s.emptyIcon}>
                       {icons.recordsummary({ width: 22, height: 22 })}
                     </span>
                     <b>
-                      {filtered ? 'Nothing matches these filters' : 'No expenses to clients yet'}
+                      {filtered
+                        ? 'Nothing matches these filters'
+                        : 'No expenses to clients this month'}
                     </b>
                     <span>
                       {filtered
                         ? 'Try another client, month or status.'
-                        : 'Record summaries appear here once Operations submit them to the Monthly Ledger.'}
+                        : 'Pick another month for earlier ones. Record summaries appear here once Operations submit them to the Monthly Ledger.'}
                     </span>
                   </td>
                 </tr>
@@ -169,6 +237,7 @@ export function ExpenseToClients() {
                   onKeyDown={(e) => e.key === 'Enter' && e.target === e.currentTarget && open(r.id)}
                 >
                   <td className={s.muted}>{(q.page - 1) * q.pageSize + i + 1}</td>
+                  <td className={s.mono}>{r.number ?? '-'}</td>
                   <td>
                     <span className={s.client}>{r.clientName.toUpperCase()}</span>
                   </td>
@@ -186,19 +255,17 @@ export function ExpenseToClients() {
                   <td className={`${s.num} ${s.fee}`}>{fmtMoney(r.total)}</td>
                   <td>
                     {/* Approve and Revise are inside the record summary, as in Broker Payments. */}
-                    {r.status === 'DRAFT' ? (
+                    <span
+                      className={`${s.statusPill} ${REVIEW[r.reviewStatus].cls}`}
                       // Sent back; it returns as Unchecked when Operations submit it again.
-                      <span
-                        className={`${s.statusPill} ${s.revised}`}
-                        title="Returned to Operations for revision"
-                      >
-                        Revised · with Operations
-                      </span>
-                    ) : (
-                      <span className={`${s.statusPill} ${REVIEW[r.reviewStatus].cls}`}>
-                        {REVIEW[r.reviewStatus].label}
-                      </span>
-                    )}
+                      title={
+                        r.reviewStatus === 'REVISED'
+                          ? 'Returned to Operations for revision'
+                          : undefined
+                      }
+                    >
+                      {REVIEW[r.reviewStatus].label}
+                    </span>
                   </td>
                 </tr>
               ))}

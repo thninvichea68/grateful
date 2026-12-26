@@ -43,9 +43,9 @@ export type BillingDraftsInput = z.input<typeof billingDraftsInputSchema>;
 export const billingIssueInputSchema = z.object({ month });
 
 /**
- * "+ Invoice/THC DIS": the agency invoice / THC of a shipment declared in a later month,
- * billed on a DIS of its own dated `date` (the month it was paid). The tax invoice, the other
- * disbursements and the debit note follow in the declare month.
+ * "+ Invoice/THC DIS": the agency invoice / THC of a shipment, billed on a DIS of its own
+ * dated `date` (the month it was paid), before its declaration or late. The tax invoice, the
+ * other disbursements and the debit note are billed in the declare month.
  */
 export const agencyLineInputSchema = z
   .object({
@@ -67,7 +67,7 @@ export const agencyLineInputSchema = z
   });
 export type AgencyLineInput = z.input<typeof agencyLineInputSchema>;
 
-/** A declaration that can have its agency invoice / THC billed in an earlier month. */
+/** A declaration that can have its agency invoice / THC billed on a DIS of its own. */
 export interface AgencyCandidate {
   /** Null: the shipment is not declared yet (an estimated declare date is asked for). */
   declarationId: string | null;
@@ -172,6 +172,8 @@ export interface BillingShipmentRow {
   invDate: string;
   /** Null while customs has not numbered the declaration (approved summary, pending). */
   declareNo: string | null;
+  /** The declaration's own date (an estimate while it has no number). */
+  declareDate: string;
   shipmentId: string;
   shipmentReference: string;
   direction: Direction;

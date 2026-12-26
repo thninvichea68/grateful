@@ -75,7 +75,7 @@ export function RecordSummaryInboxTable({
           <th>Invoice No.</th>
           <th>Quantity</th>
           <th>Port</th>
-          <th>Shipment by</th>
+          <th>Mode</th>
           <th className={t.num}>Total</th>
           <th>Remark from accounting</th>
           <th>Action</th>

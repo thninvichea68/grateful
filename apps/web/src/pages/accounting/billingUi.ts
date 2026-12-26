@@ -26,6 +26,10 @@ export const monthName = (m: string) => `${MONTHS[Number(m.slice(5, 7)) - 1]} ${
 export const periodCode = (m: string) =>
   `${MONTHS[Number(m.slice(5, 7)) - 1]!.slice(0, 3).toUpperCase()}-${m.slice(0, 4)}`;
 
+/** "2026-12" → "DECEMBER - 2026", the handover checklist's month. */
+export const periodTitle = (m: string) =>
+  `${MONTHS[Number(m.slice(5, 7)) - 1]!.toUpperCase()} - ${m.slice(0, 4)}`;
+
 /** "2026-09", +1 → "2026-10". */
 export function shiftMonth(m: string, by: number): string {
   const d = new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)) - 1 + by, 1));

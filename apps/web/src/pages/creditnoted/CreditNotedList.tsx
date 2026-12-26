@@ -1,13 +1,16 @@
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import type { BillingDocStatus, CreditNoteReviewRow } from '@gs/shared';
+import type { BillingDocStatus, CreditNoteReviewRow, CreditNoteReviewStatus } from '@gs/shared';
 import { useAuth } from '../../auth/AuthProvider';
-import { useCreditNoteList } from '../../features/accounting';
+import { useCreditNoteList, useCreditNoteListColumnValues } from '../../features/accounting';
 import { useLookups } from '../../features/hooks';
 import { ErrorBanner, Pager } from '../../components/ui';
 import { SearchBox } from '../../components/SearchBox';
+import { HeaderFilter } from '../../components/HeaderFilter';
+import { useHeaderFilters } from '../../components/useHeaderFilters';
 import { DirectionToggle } from '../../components/DirectionToggle';
 import { fmtDateFull, fmtMoney } from '../../lib/format';
+import { periodFilter } from '../../lib/period';
 import { icons } from '../../layout/icons';
 import { NewCreditNoteModal } from './NewCreditNoteModal';
 import { InboxTable, InboxToggle } from './Inbox';
@@ -30,6 +33,9 @@ const statusOf = (r: CreditNoteReviewRow): { label: string; cls: string } =>
     : r.status === 'ISSUED' && r.reviewStatus !== 'UNCHECKED'
       ? REVIEW[r.reviewStatus]
       : STATUS[r.status];
+/** The Status filter's values as the column shows them. */
+const statusLabel = (v: string) =>
+  STATUS[v as BillingDocStatus]?.label ?? REVIEW[v as CreditNoteReviewStatus]?.label ?? v;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const MODE: Record<string, string> = { SEA: 'SEA', AIR: 'AIR', ROAD: 'LAND', RAIL: 'RAIL' };
 
@@ -41,17 +47,27 @@ export function CreditNotedList() {
   const [picking, setPicking] = useState(false);
   const [params, setParams] = useSearchParams();
   const get = (k: string) => params.get(k) || undefined;
+  // The current month and year unless others (or All) are picked.
+  const period = periodFilter(params);
   const q = {
     page: Number(params.get('page') ?? 1),
     pageSize: Number(params.get('pageSize') ?? 50),
     clientId: get('clientId'),
     direction: get('direction'),
     q: get('q'),
-    month: get('month'),
-    year: get('year'),
+    month: period.month,
+    year: period.year,
     status: get('status'),
   };
-  const list = useCreditNoteList(q);
+  // Excel-style header filters (?f=) and sort (?sort=key / -key), as on Broker Payments.
+  const header = useHeaderFilters(params, setParams);
+  const sort = get('sort');
+  const list = useCreditNoteList({ ...q, filters: header.raw, sort });
+  const { page: _page, pageSize: _size, ...valuesQuery } = q;
+  const colValues = useCreditNoteListColumnValues(header.openCol, {
+    ...valuesQuery,
+    filters: header.raw,
+  });
   const set = (k: string, v: string) => {
     const next = new URLSearchParams(params);
     if (v) next.set(k, v);
@@ -61,11 +77,43 @@ export function CreditNotedList() {
   };
   const thisYear = new Date().getFullYear();
   const years = [thisYear, thisYear - 1, thisYear - 2];
-  const filtered = !!(q.clientId || q.direction || q.q || q.month || q.year || q.status);
+  const filtered = !!(
+    q.clientId ||
+    q.direction ||
+    q.q ||
+    period.changed ||
+    q.status ||
+    header.active ||
+    sort
+  );
   const open = (id: string) => navigate(`${BASE}/${id}`);
   // ?view=inbox: the table shows accounting's messages instead of the credit notes.
   const inboxView = params.get('view') === 'inbox';
   const toggleInbox = () => set('view', inboxView ? '' : 'inbox');
+
+  /** A column header with its filter and sort. */
+  const head = (
+    col: string,
+    label: string,
+    o: { kind?: 'number' | 'date'; className?: string; format?: (v: string) => string } = {},
+  ) => (
+    <th className={o.className}>
+      <HeaderFilter
+        label={label}
+        kind={o.kind}
+        format={o.format}
+        open={header.openCol === col}
+        onOpen={() => header.setOpenCol(col)}
+        onClose={header.close}
+        values={header.openCol === col ? colValues.data : undefined}
+        loading={colValues.isLoading}
+        selected={header.filters[col]}
+        sort={sort === col ? 'asc' : sort === `-${col}` ? 'desc' : undefined}
+        onApply={(kept) => header.apply(col, kept)}
+        onSort={(d) => set('sort', d === 'asc' ? col : `-${col}`)}
+      />
+    </th>
+  );
 
   return (
     <section className={`view active ${s.page} ${s.fill}`}>
@@ -110,7 +158,7 @@ export function CreditNotedList() {
               <select
                 className={s.select}
                 value={q.month ?? ''}
-                onChange={(e) => set('month', e.target.value)}
+                onChange={(e) => set('month', e.target.value || 'all')}
                 aria-label="Month"
               >
                 <option value="">All months</option>
@@ -123,7 +171,7 @@ export function CreditNotedList() {
               <select
                 className={s.select}
                 value={q.year ?? ''}
-                onChange={(e) => set('year', e.target.value)}
+                onChange={(e) => set('year', e.target.value || 'all')}
                 aria-label="Year"
               >
                 <option value="">All years</option>
@@ -150,7 +198,10 @@ export function CreditNotedList() {
             </button>
           )}
           {!inboxView && (
-            <PackMenu filters={packFilters(params)} count={list.data?.meta.total ?? 0} />
+            <PackMenu
+              filters={{ ...packFilters(params), month: q.month, year: q.year }}
+              count={list.data?.meta.total ?? 0}
+            />
           )}
         </div>
 
@@ -162,16 +213,20 @@ export function CreditNotedList() {
               <thead>
                 <tr>
                   <th>No.</th>
-                  <th>CN No.</th>
-                  <th>Client</th>
-                  <th>Type</th>
-                  <th>Declare No.</th>
-                  <th>Date</th>
-                  <th>Quantity</th>
-                  <th>Port</th>
-                  <th>Shipment by</th>
-                  <th className={s.num}>Clear fee</th>
-                  <th>Status</th>
+                  {head('number', 'CN No.')}
+                  {head('client', 'Client')}
+                  {head('type', 'Type')}
+                  {head('declareNo', 'Declare No.')}
+                  {head('date', 'Date', { kind: 'date', format: fmtDateFull })}
+                  {head('quantity', 'Quantity')}
+                  {head('port', 'Port')}
+                  {head('freight', 'Mode', { format: (v) => MODE[v] ?? v })}
+                  {head('total', 'Clear fee', {
+                    kind: 'number',
+                    className: s.num,
+                    format: fmtMoney,
+                  })}
+                  {head('status', 'Status', { format: statusLabel })}
                 </tr>
               </thead>
               <tbody>
@@ -188,11 +243,13 @@ export function CreditNotedList() {
                       <span className={s.emptyIcon}>
                         {icons.creditnote({ width: 22, height: 22 })}
                       </span>
-                      <b>{filtered ? 'Nothing matches these filters' : 'No credit notes yet'}</b>
+                      <b>
+                        {filtered ? 'Nothing matches these filters' : 'No credit notes this month'}
+                      </b>
                       <span>
                         {filtered
                           ? 'Try another client, month or status.'
-                          : 'Start one with “New Credit Note” and pick the declaration.'}
+                          : 'Pick another month for earlier ones, or start one with “New Credit Note” and pick the declaration.'}
                       </span>
                     </td>
                   </tr>

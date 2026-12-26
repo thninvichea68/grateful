@@ -1,8 +1,8 @@
 import type { BillingDoc, CreditNoteReviewRow, Paginated } from '@gs/shared';
 import { api } from '../../lib/api';
 
-/** The Credit Note list's filters (URL params), as the PDF and Excel packs take them. */
-export const PACK_FILTERS = ['status', 'clientId', 'direction', 'month', 'year', 'q'] as const;
+/** The Credit Note list's filters (URL params; f = the header filters), as the PDF and Excel packs take them. */
+export const PACK_FILTERS = ['status', 'clientId', 'direction', 'month', 'year', 'q', 'f'] as const;
 export type PackFilters = Partial<Record<(typeof PACK_FILTERS)[number], string>>;
 
 export const packFilters = (params: URLSearchParams): PackFilters =>
@@ -15,10 +15,11 @@ export const packFilters = (params: URLSearchParams): PackFilters =>
  * oldest first (by date, then number) — one per shipment, as the packs print them.
  */
 export async function loadCreditNotePack(filters: PackFilters): Promise<BillingDoc[]> {
+  const { f, ...query } = filters;
   const rows: CreditNoteReviewRow[] = [];
   for (let page = 1; ; page++) {
     const res = await api<Paginated<CreditNoteReviewRow>>('/accounting/credit-notes/list', {
-      query: { ...filters, page, pageSize: 200 },
+      query: { ...query, filters: f, page, pageSize: 200 },
     });
     rows.push(...res.data);
     if (page >= res.meta.totalPages) break;

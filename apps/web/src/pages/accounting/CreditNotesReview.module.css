@@ -63,6 +63,9 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  /* The height with a badge, so the bar doesn't jump when no tab has one. */
+  box-sizing: border-box;
+  min-height: 44px;
   padding: 10px 6px 12px;
   border: none;
   background: none;
@@ -102,12 +105,20 @@
   width: 15px;
   height: 15px;
 }
+/* The count: a round badge (a pill once it has 3+ digits), white on the app's badge red. */
 .tabCount {
-  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent-rose);
+  color: #fff;
+  font-size: 11.5px;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
-}
-.tab[aria-selected='true'] .tabCount {
-  color: inherit;
 }
 
 /* The one card: toolbar, table, footer */
@@ -130,6 +141,15 @@
   flex: 1 1 260px;
   width: auto;
   height: 36px;
+}
+/* The search stands out from the white filters beside it: filled gray like the table's header
+   bar, with a darker icon and hint text. */
+.toolbar .search {
+  background: var(--bg-surface-elevated);
+}
+.toolbar .search input::placeholder,
+.toolbar .search:not(:focus-within) svg {
+  color: var(--text-secondary);
 }
 .select {
   height: 36px;
@@ -165,6 +185,13 @@
   width: 100%;
   border-collapse: collapse;
   font-size: 12.5px;
+}
+.fixed {
+  table-layout: fixed;
+}
+.fixed td {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .table th {
   padding: 11px 14px;
@@ -398,6 +425,7 @@
   position: sticky;
   top: 0;
   z-index: 2;
-  background: var(--bg-surface);
+  /* The gray header bar the app's other tables have. */
+  background: var(--bg-surface-elevated);
   box-shadow: 0 1px 0 0 var(--border-subtle);
 }

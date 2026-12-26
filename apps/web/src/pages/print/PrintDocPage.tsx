@@ -1,6 +1,15 @@
 import { useEffect, type ReactNode } from 'react';
 import { useParams } from 'react-router-dom';
-import { BILLING_DOC_TYPES, containerUnit, type BillingDoc, type BillingDocType } from '@gs/shared';
+import {
+  BILLING_DOC_TYPES,
+  RECORD_SUMMARY_LEDGER_GROUPS,
+  containerUnit,
+  recordSummaryLedgerGroup,
+  sumMoney,
+  type BillingDoc,
+  type BillingDocType,
+  type RecordSummaryLedgerGroup,
+} from '@gs/shared';
 import { khmerAddressLine, useCompany, useDoc, type CompanyInfo } from '../../features/accounting';
 import { useLookups } from '../../features/hooks';
 import s from './print.module.css';
@@ -229,7 +238,8 @@ export function recordSummaryHeader(
     ['DECLARE NO:', h(d, 'declareNo')],
     // A number, or a note such as "NON" printed as typed.
     ['CBM:', Number.isFinite(Number(h(d, 'cbm'))) ? plain(h(d, 'cbm')) : h(d, 'cbm')],
-    ['DECLARE DATE:', d.date ? longDate(d.date) : ''],
+    // The shipping plan's declare date; a summary with no declaration on its plan keeps its own date.
+    ['DECLARE DATE:', h(d, 'declareDate') || d.date ? longDate(h(d, 'declareDate') || d.date) : ''],
     ['FORWARDER:', forwarder?.toUpperCase() ?? ''],
   ];
 }
@@ -283,20 +293,47 @@ export function RecordSummary({ d, c }: { d: BillingDoc; c: CompanyInfo }) {
             <th style={{ width: 90 }}>MARK</th>
           </tr>
         </thead>
-        <tbody>
-          {pricedLines(d).map((l, i) => (
-            <tr key={l.id}>
-              <td className={rs.c}>{i + 1}</td>
-              <td>{l.description}</td>
-              <td className={rs.c}>{plain(l.qty)}</td>
-              <td className={rs.c}>{containerUnit(l.unit ?? '')}</td>
-              <td className={rs.r}>{amount(l.unitPrice)}</td>
-              <td className={rs.r}>{amount(l.subtotal)}</td>
-              <td className={rs.c}>{l.mark}</td>
+        {/* One block per bill: its heading (and number), its lines, its subtotal. */}
+        {summaryGroups(d).map((grp) => (
+          <tbody key={grp.g}>
+            <tr className={rs.gap} aria-hidden="true">
+              <td colSpan={7} />
             </tr>
-          ))}
-        </tbody>
+            <tr className={rs.groupHead}>
+              <td colSpan={7}>
+                <span className={rs.groupTitle}>{grp.title}</span>
+                {grp.number && (
+                  <>
+                    <span className={rs.groupBar}>|</span>
+                    <span className={rs.groupNo}>{grp.number}</span>
+                  </>
+                )}
+              </td>
+            </tr>
+            {grp.lines.map(({ line: l, no }) => (
+              <tr key={l.id}>
+                <td className={rs.c}>{no}</td>
+                <td>{l.description}</td>
+                <td className={rs.c}>{plain(l.qty)}</td>
+                <td className={rs.c}>{containerUnit(l.unit ?? '')}</td>
+                <td className={rs.r}>{amount(l.unitPrice)}</td>
+                <td className={rs.r}>{amount(l.subtotal)}</td>
+                <td className={rs.c}>{l.mark}</td>
+              </tr>
+            ))}
+            <tr className={rs.groupSum}>
+              <td colSpan={5} className={rs.r}>
+                SUBTOTAL {grp.title}:
+              </td>
+              <td className={rs.r}>{money(grp.subtotal)}</td>
+              <td />
+            </tr>
+          </tbody>
+        ))}
         <tfoot>
+          <tr className={rs.gap} aria-hidden="true">
+            <td colSpan={7} />
+          </tr>
           <tr className={rs.sum}>
             <td colSpan={5} className={rs.r}>
               TOTAL:
@@ -312,6 +349,38 @@ export function RecordSummary({ d, c }: { d: BillingDoc; c: CompanyInfo }) {
 
 /** A record summary's or credit note's lines that have a price: an unpriced item stays off the sheet. */
 export const pricedLines = (d: BillingDoc) => d.lines.filter((l) => Number(l.unitPrice) > 0);
+
+const GROUP_TITLE: Record<RecordSummaryLedgerGroup, string> = {
+  INV: 'TAX INVOICE',
+  DIS: 'DISBURSEMENT',
+  DN: 'DEBIT NOTE',
+};
+const GROUP_NUMBER: Record<RecordSummaryLedgerGroup, string> = {
+  INV: 'invNo',
+  DIS: 'disNo',
+  DN: 'dnNo',
+};
+/**
+ * A record summary's priced lines in the three bills they go on (the Mark rule, as in the
+ * editor): Tax Invoice, Disbursement, Debit Note, each with its number and subtotal. Empty
+ * groups are left out; NO runs 1, 2, 3… down the sheet. Print and Excel both use this.
+ */
+export function summaryGroups(d: BillingDoc) {
+  const priced = pricedLines(d);
+  let no = 0;
+  return RECORD_SUMMARY_LEDGER_GROUPS.map((g) => {
+    const lines = priced.filter(
+      (l) => recordSummaryLedgerGroup(l.description, l.mark, l.ledgerType) === g,
+    );
+    return {
+      g,
+      title: GROUP_TITLE[g],
+      number: h(d, GROUP_NUMBER[g]),
+      lines: lines.map((line) => ({ line, no: (no += 1) })),
+      subtotal: sumMoney(lines.map((l) => l.subtotal)),
+    };
+  }).filter((grp) => grp.lines.length > 0);
+}
 
 /** SEA + FCL → "BY SEA: CY / CY", ROAD + LCL → "BY TRUCK: LCL", AIR → "BY AIR". */
 export function transportLabel(mode: string, load: string): string {

@@ -65,6 +65,7 @@ const doc = (over: Partial<BillingDoc>) =>
     clientName: 'JR Apparel',
     accountingRecordId: 'r1',
     declareNo: 'E 264562',
+    declared: { no: 'E 264562', date: '2026-09-01' },
     header,
     ...over,
   }) as BillingDoc;
@@ -319,6 +320,7 @@ describe('Month pack Excel', () => {
         recordId: 'r1',
         invDate: '2026-09-02',
         declareNo: 'E 264562',
+        declareDate: '2026-09-01',
         docs: Object.fromEntries(
           Object.entries(docs).map(([k, v]) => [
             k,
@@ -327,8 +329,36 @@ describe('Month pack Excel', () => {
         ),
       },
     ],
-    others: [],
-    docs: [tax, dis, dn],
+    others: [
+      // Its bill of lading is a shipment's: that shipment's declare date.
+      {
+        id: 'o1',
+        type: 'tax-invoices',
+        number: 'GS26-361',
+        status: 'ISSUED',
+        date: '2026-09-30',
+      },
+      {
+        id: 'o2',
+        type: 'debit-notes',
+        number: 'JR2609002',
+        status: 'ISSUED',
+        date: '2026-09-30',
+      },
+    ],
+    docs: [
+      tax,
+      dis,
+      dn,
+      doc({
+        ...tax,
+        id: 'o1',
+        number: 'GS26-361',
+        accountingRecordId: null,
+        declared: { no: 'E 245477', date: '2026-08-14' },
+      }),
+      doc({ ...dn, id: 'o2', number: 'JR2609002', accountingRecordId: null, declared: null }),
+    ],
     statements: {
       INVOICE: {
         kind: 'INVOICE',
@@ -380,12 +410,13 @@ describe('Month pack Excel', () => {
       null,
       '2026-09',
       ['docs', 'st-INVOICE', 'st-DEBIT_NOTE', 'receipts', 'checklist'],
-      'Lycheng',
       '2026-10-03',
     );
     expect(wb.worksheets.map((w) => w.name)).toEqual([
       '360',
       'D001',
+      '361',
+      'D002',
       'Statement INV',
       'Statement DN',
       'Receipts',
@@ -426,6 +457,18 @@ describe('Month pack Excel', () => {
     const sig = pair.getColumn(9).values.indexOf('ហត្ថលេខា និង ឈ្មោះអ្នកទិញ');
     expect(pair.getCell(`A${sig}`).value).toBe('ហត្ថលេខា និង ឈ្មោះអ្នកទិញ');
     expect(pair.pageSetup.printArea).toBe(`A1:P${sig + 2}`);
+
+    // The declare no. and its date beside each sheet, outside what prints.
+    expect(pair.getCell('Q12').value).toBe('E 264562');
+    expect(pair.getCell('Q13').value).toEqual(new Date('2026-09-01T00:00:00Z'));
+    expect(pair.getCell('Q13').numFmt).toBe('dd\\-mmm\\-yy');
+    expect(dnWs.getCell('G4').value).toBe('E 264562');
+    expect(dnWs.getCell('G5').value).toEqual(new Date('2026-09-01T00:00:00Z'));
+    expect(dnWs.pageSetup.printArea).toMatch(/^A1:F\d+$/);
+    const alone = wb.getWorksheet('361')!;
+    expect(alone.getCell('I12').value).toBe('E 245477');
+    expect(alone.pageSetup.printArea).toMatch(/^A1:H\d+$/);
+    expect(wb.getWorksheet('D002')!.getCell('G4').value).toBeNull();
 
     const st = wb.getWorksheet('Statement INV')!;
     expect(text(st.getCell('A2').value)).toBe(company.nameKm); // the invoice's letterhead
@@ -469,16 +512,28 @@ describe('Month pack Excel', () => {
     expect(or.getCell('C12').value).toBe(':  ☐ BANK      ☐ CASH      ☐ CHEQUE');
     expect(or.getColumn(1).values.filter((v) => v === 'OFFICIAL RECEIPT')).toHaveLength(2);
 
+    // Handed over in October: one row per set, named by its tax invoice.
     const cl = wb.getWorksheet('Checklist')!;
-    expect(text(cl.getCell('A3').value)).toBe('To: JR APPAREL CO., LTD.');
-    expect(cl.getCell('B6').value).toBe('DOC NO');
-    expect(cl.getCell('B7').value).toBe('GS26-360 · DIS403 · JR2609001');
-    expect(cl.getCell('D7').numFmt).toBe('dd\\-mm\\-yyyy');
+    expect(cl.getCell('B3').value).toBe('JR APPAREL CO., LTD.');
+    expect(cl.getCell('B5').value).toBe('IMPORT & EXPORT SHIPMENT CHECKLIST');
+    expect(cl.getCell('E5').value).toBe('OCTOBER - 2026');
+    expect(cl.getCell('C7').value).toBe('DECLARE / BL NO.');
+    expect(cl.getCell('B8').value).toBe('GS26-360');
+    // The declare date, not the invoice date; NON where there is none.
+    expect(cl.getCell('D8').value).toEqual(new Date('2026-09-01T00:00:00Z'));
+    expect(cl.getCell('D9').value).toEqual(new Date('2026-08-14T00:00:00Z'));
+    expect(cl.getCell('B10').value).toBe('JR2609002');
+    expect(cl.getCell('D10').value).toBe('NON');
+    expect(cl.getCell('D8').numFmt).toBe('dd\\-mmm\\-yy');
+    expect(cl.getCell('B11').value).toMatchObject({ formula: 'COUNTA(B8:B10)', result: 3 });
+    expect(cl.getCell('A22').value).toBe("PREPARER'S SIGNATURE");
+    expect(cl.getCell('D22').value).toBe("RECEIVER'S SIGNATURE");
+    expect(cl.pageSetup.printArea).toBe('A1:E22');
   });
 
   it('breaks the shared sheet into two pages', async () => {
     const wb = new ExcelJS.Workbook();
-    buildPackWorkbook(wb, pack, company, null, '2026-09', ['docs'], '', '2026-10-03');
+    buildPackWorkbook(wb, pack, company, null, '2026-09', ['docs'], '2026-10-03');
     const { workbookBlob } = await import('./invoiceExport');
     const blob = await workbookBlob(wb);
     const buf = await new Promise<ArrayBuffer>((resolve) => {
@@ -501,7 +556,7 @@ describe('Month pack Excel', () => {
 
   it('exports only the parts asked for', () => {
     const wb = new ExcelJS.Workbook();
-    buildPackWorkbook(wb, pack, company, null, '2026-09', ['st-INVOICE'], '', '2026-10-03');
+    buildPackWorkbook(wb, pack, company, null, '2026-09', ['st-INVOICE'], '2026-10-03');
     expect(wb.worksheets.map((w) => w.name)).toEqual(['Statement INV']);
     // No document sheets: the statement keeps the amounts as values.
     expect(wb.getWorksheet('Statement INV')!.getCell('G16').value).toBe(882.2);
@@ -534,7 +589,7 @@ describe('Month pack Excel', () => {
       },
     } as BillingPack;
     const wb = new ExcelJS.Workbook();
-    buildPackWorkbook(wb, jr, company, null, '2026-09', ['docs', 'st-INVOICE'], '', '2026-10-03');
+    buildPackWorkbook(wb, jr, company, null, '2026-09', ['docs', 'st-INVOICE'], '2026-10-03');
     const st = wb.getWorksheet('Statement INV')!;
     expect(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map((c) => st.getCell(`${c}14`).value)).toEqual(
       [

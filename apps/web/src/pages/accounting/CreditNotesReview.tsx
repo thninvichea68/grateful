@@ -1,13 +1,20 @@
 import { useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { CreditNoteReviewRow, CreditNoteReviewStatus } from '@gs/shared';
-import { useCreditNoteReview, useSetCreditNoteReview } from '../../features/accounting';
+import {
+  useCreditNoteReview,
+  useCreditNoteReviewColumnValues,
+  useSetCreditNoteReview,
+} from '../../features/accounting';
 import { useLookups } from '../../features/hooks';
 import { ErrorBanner, Modal, Pager, ui } from '../../components/ui';
 import { SearchBox } from '../../components/SearchBox';
+import { HeaderFilter } from '../../components/HeaderFilter';
+import { useHeaderFilters } from '../../components/useHeaderFilters';
 import { DirectionToggle } from '../../components/DirectionToggle';
 import { useToast } from '../../components/Toast';
 import { fmtDateFull, fmtMoney } from '../../lib/format';
+import { periodFilter } from '../../lib/period';
 import { icons } from '../../layout/icons';
 import s from './CreditNotesReview.module.css';
 import { ReviewTabs } from './ReviewTabs';
@@ -43,6 +50,9 @@ export const MONTHS = [
   'Dec',
 ];
 export const MODE: Record<string, string> = { SEA: 'SEA', AIR: 'AIR', ROAD: 'LAND', RAIL: 'RAIL' };
+/** The Status filter's values as the column shows them. */
+const statusLabel = (v: string) =>
+  v === 'WITH_BROKER' ? 'Revised · with broker' : (REVIEW[v as CreditNoteReviewStatus]?.label ?? v);
 
 const svg = (children: ReactNode) => (
   <svg
@@ -76,17 +86,27 @@ export function CreditNotesReview() {
   const lookups = useLookups();
   const [params, setParams] = useSearchParams();
   const get = (k: string) => params.get(k) || undefined;
+  // The current month and year unless others (or All) are picked.
+  const period = periodFilter(params);
   const q = {
     page: Number(params.get('page') ?? 1),
     pageSize: Number(params.get('pageSize') ?? 50),
     clientId: get('clientId'),
     direction: get('direction'),
     q: get('q'),
-    month: get('month'),
-    year: get('year'),
+    month: period.month,
+    year: period.year,
     review: get('review'),
   };
-  const list = useCreditNoteReview(q);
+  // Excel-style header filters (?f=) and sort (?sort=key / -key), as on Shipping Plans.
+  const header = useHeaderFilters(params, setParams);
+  const sort = get('sort');
+  const list = useCreditNoteReview({ ...q, filters: header.raw, sort });
+  const { page: _page, pageSize: _size, ...valuesQuery } = q;
+  const colValues = useCreditNoteReviewColumnValues(header.openCol, {
+    ...valuesQuery,
+    filters: header.raw,
+  });
   const set = (k: string, v: string) => {
     const next = new URLSearchParams(params);
     if (v) next.set(k, v);
@@ -98,7 +118,38 @@ export function CreditNotesReview() {
   const thisYear = new Date().getFullYear();
   const years = [thisYear, thisYear - 1, thisYear - 2];
   const open = (id: string) => navigate(`/accounting/credit-notes/${id}`);
-  const filtered = !!(q.clientId || q.direction || q.q || q.month || q.year || q.review);
+  const filtered = !!(
+    q.clientId ||
+    q.direction ||
+    q.q ||
+    period.changed ||
+    q.review ||
+    header.active ||
+    sort
+  );
+  /** A column header with its filter and sort. */
+  const head = (
+    col: string,
+    label: string,
+    o: { kind?: 'number' | 'date'; className?: string; format?: (v: string) => string } = {},
+  ) => (
+    <th className={o.className}>
+      <HeaderFilter
+        label={label}
+        kind={o.kind}
+        format={o.format}
+        open={header.openCol === col}
+        onOpen={() => header.setOpenCol(col)}
+        onClose={header.close}
+        values={header.openCol === col ? colValues.data : undefined}
+        loading={colValues.isLoading}
+        selected={header.filters[col]}
+        sort={sort === col ? 'asc' : sort === `-${col}` ? 'desc' : undefined}
+        onApply={(kept) => header.apply(col, kept)}
+        onSort={(d) => set('sort', d === 'asc' ? col : `-${col}`)}
+      />
+    </th>
+  );
 
   return (
     <section className={`view active ${s.page} ${s.fill}`}>
@@ -114,10 +165,10 @@ export function CreditNotesReview() {
         <div className={s.toolbar}>
           <SearchBox
             className={s.search}
-            placeholder="Search declare no., e.g. I 122050"
+            placeholder="Search declare no. or CN no., e.g. I 122050"
             defaultValue={q.q}
             onChange={(e) => set('q', e.target.value.trim())}
-            aria-label="Search by declare no."
+            aria-label="Search by declare no. or CN no."
           />
           <select
             className={s.select}
@@ -136,7 +187,7 @@ export function CreditNotesReview() {
           <select
             className={s.select}
             value={q.month ?? ''}
-            onChange={(e) => set('month', e.target.value)}
+            onChange={(e) => set('month', e.target.value || 'all')}
             aria-label="Month"
           >
             <option value="">All months</option>
@@ -149,7 +200,7 @@ export function CreditNotesReview() {
           <select
             className={s.select}
             value={q.year ?? ''}
-            onChange={(e) => set('year', e.target.value)}
+            onChange={(e) => set('year', e.target.value || 'all')}
             aria-label="Year"
           >
             <option value="">All years</option>
@@ -175,36 +226,39 @@ export function CreditNotesReview() {
             <thead>
               <tr>
                 <th>No.</th>
-                <th>Client</th>
-                <th>Type</th>
-                <th>Declare No.</th>
-                <th>Date</th>
-                <th>Quantity</th>
-                <th>Port</th>
-                <th>Shipment by</th>
-                <th className={s.num}>Clear fee</th>
-                <th>Status</th>
+                {head('number', 'CN No.')}
+                {head('client', 'Client')}
+                {head('type', 'Type')}
+                {head('declareNo', 'Declare No.')}
+                {head('date', 'Date', { kind: 'date', format: fmtDateFull })}
+                {head('quantity', 'Quantity')}
+                {head('port', 'Port')}
+                {head('freight', 'Mode', { format: (v) => MODE[v] ?? v })}
+                {head('total', 'Clear fee', { kind: 'number', className: s.num, format: fmtMoney })}
+                {head('status', 'Status', { format: statusLabel })}
               </tr>
             </thead>
             <tbody>
               {list.isLoading && (
                 <tr>
-                  <td colSpan={10} className={s.empty}>
+                  <td colSpan={11} className={s.empty}>
                     Loading…
                   </td>
                 </tr>
               )}
               {list.data?.data.length === 0 && (
                 <tr>
-                  <td colSpan={10} className={s.empty}>
+                  <td colSpan={11} className={s.empty}>
                     <span className={s.emptyIcon}>
                       {icons.creditnote({ width: 22, height: 22 })}
                     </span>
-                    <b>{filtered ? 'Nothing matches these filters' : 'No broker payments yet'}</b>
+                    <b>
+                      {filtered ? 'Nothing matches these filters' : 'No broker payments this month'}
+                    </b>
                     <span>
                       {filtered
                         ? 'Try another client, month or status.'
-                        : 'Credit notes appear here once the customs broker submits them to the Monthly Ledger.'}
+                        : 'Pick another month for earlier ones. Credit notes appear here once the customs broker submits them to the Monthly Ledger.'}
                     </span>
                   </td>
                 </tr>
@@ -217,6 +271,7 @@ export function CreditNotesReview() {
                   onKeyDown={(e) => e.key === 'Enter' && e.target === e.currentTarget && open(r.id)}
                 >
                   <td className={s.muted}>{(q.page - 1) * q.pageSize + i + 1}</td>
+                  <td className={s.mono}>{r.number ?? '-'}</td>
                   <td>
                     <span className={s.client}>{r.clientName.toUpperCase()}</span>
                   </td>
